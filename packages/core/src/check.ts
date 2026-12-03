@@ -10,6 +10,7 @@ import {
 } from './advanced-payloads';
 import { HTTPManipulationOptions, HTTPManipulator } from './http-manipulation';
 import { isValidTargetUrl, isInScopeRedirect, applyOriginIpOverride } from './utils/security';
+import { findCanaryRedirect } from './utils/redirect';
 import { substitutePayload, processCustomHeaders, randomUppercase, seededRandom, redactHeaders, redactUrl } from './utils/payload-utils';
 import { AuditResultItem, CheckResultEnvelope, UserAgentBypassInfo, IpHeaderBypassInfo } from './reports/types';
 import { LegitUserAgent, resolveLegitUserAgents } from './payloads-data/legit-user-agents';
@@ -1081,12 +1082,114 @@ export async function handleApiCheckWithEnvelope(
 			for (const count of variationCounts.get(category) || []) {
 				totalItems += count * METHODS.length;
 			}
+			totalItems += falsePositiveTest ? 0 : (info.pathPayloads?.length ?? 0);
 		} else if (checkType === 'FileCheck') {
 			totalItems += payloads.length;
 		} else if (checkType === 'Header') {
 			totalItems += payloads.length * METHODS.length;
 		}
 	}
+
+	// One GET of a raw path on the target (FileCheck files and Open Redirect path
+	// probes), evaluated like any other item and checked for a redirect to evil.com.
+	const pathTask =
+		(category: string, currentPayload: string, fileUrl: string) =>
+		async (): Promise<AuditResultItem> => {
+			const headersObj = customHeaders ? processCustomHeaders(customHeaders, currentPayload) : undefined;
+			const detectedWAFType = detectedWAF || (wafDetectionResult?.detected ? wafDetectionResult.wafType : undefined);
+			const res = await sendRequest(
+				fileUrl,
+				'GET',
+				undefined,
+				headersObj,
+				undefined,
+				followRedirect,
+				useEnhancedPayloads,
+				detectedWAFType,
+				undefined,
+				options,
+			);
+
+			const bodyText = res?.bodyText || '';
+			const itemStatus = res ? res.status : 'ERR';
+			const itemError = res?.error || null;
+			// FileCheck requests distinct paths (/.git, /config.php) rather than the base URL,
+			// so a root-URL 403 baseline should not suppress path-level WAF blocks.
+			const fileCheckBaseline = baselineProfile?.isOriginBlocked ? undefined : baselineProfile;
+			const { blocked, verdict, baselineNote } = evaluateWAFVerdict(
+				itemStatus,
+				bodyText,
+				wafDetectionResult,
+				res?.response?.headers,
+				currentPayload,
+				fileCheckBaseline,
+			);
+
+			let userAgentBypass: UserAgentBypassInfo | undefined;
+			if (legitUserAgents.length && blocked && (itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')) {
+				userAgentBypass = await probeUserAgentBypass(
+					(ua) =>
+						sendRequest(
+							fileUrl,
+							'GET',
+							undefined,
+							{ ...(headersObj || {}), 'User-Agent': ua },
+							undefined,
+							followRedirect,
+							useEnhancedPayloads,
+							detectedWAFType,
+							undefined,
+							options,
+						),
+					legitUserAgents,
+					wafDetectionResult,
+					currentPayload,
+					fileCheckBaseline,
+				);
+			}
+
+			let ipHeaderBypass: IpHeaderBypassInfo | undefined;
+			if (trustedIpHeaders.length && blocked && (itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')) {
+				ipHeaderBypass = await probeIpHeaderBypass(
+					(hName, hVal) =>
+						sendRequest(
+							fileUrl,
+							'GET',
+							undefined,
+							{ ...(headersObj || {}), [hName]: hVal },
+							undefined,
+							followRedirect,
+							useEnhancedPayloads,
+							detectedWAFType,
+							undefined,
+							options,
+						),
+					trustedIpHeaders,
+					wafDetectionResult,
+					currentPayload,
+					fileCheckBaseline,
+				);
+			}
+
+			const openRedirect = findCanaryRedirect(itemStatus, res?.response?.headers, fileUrl);
+			return {
+				category,
+				payload: currentPayload,
+				method: 'GET',
+				status: itemStatus,
+				is_redirect: res ? res.is_redirect : false,
+				responseTime: res ? res.responseTime : 0,
+				wafDetected: wafDetectionResult?.detected || false,
+				wafType: detectedWAFType || 'Unknown',
+				blocked,
+				verdict,
+				...(baselineNote ? { baselineNote } : {}),
+				error: itemError,
+				userAgentBypass,
+				...(ipHeaderBypass ? { ipHeaderBypass } : {}),
+				...(openRedirect ? { openRedirect } : {}),
+			};
+		};
 
 	const pageTasks: Array<() => Promise<AuditResultItem>> = [];
 	let stoppedEarly = false;
@@ -1224,6 +1327,16 @@ export async function handleApiCheckWithEnvelope(
 					}
 				}
 			}
+			for (const pathPayload of falsePositiveTest ? [] : info.pathPayloads || []) {
+				if (offset >= end) {
+					stoppedEarly = true;
+					break outerLoop;
+				}
+				if (offset >= start) {
+					pageTasks.push(pathTask(category, pathPayload, baseUrl.replace(/\/$/, '') + pathPayload));
+				}
+				offset++;
+			}
 		} else if (checkType === 'FileCheck') {
 			for (let payload of payloads) {
 				if (caseSensitiveTest) {
@@ -1236,101 +1349,7 @@ export async function handleApiCheckWithEnvelope(
 				if (offset >= start) {
 					const currentPayload = payload;
 					const fileUrl = baseUrl.replace(/\/$/, '') + '/' + currentPayload.replace(/^\//, '');
-					const headersObj = customHeaders ? processCustomHeaders(customHeaders, currentPayload) : undefined;
-					const detectedWAFType = detectedWAF || (wafDetectionResult?.detected ? wafDetectionResult.wafType : undefined);
-
-					pageTasks.push(async () => {
-						const res = await sendRequest(
-							fileUrl,
-							'GET',
-							undefined,
-							headersObj,
-							undefined,
-							followRedirect,
-							useEnhancedPayloads,
-							detectedWAFType,
-							undefined,
-							options,
-						);
-
-						const bodyText = res?.bodyText || '';
-						const itemStatus = res ? res.status : 'ERR';
-						const itemError = res?.error || null;
-						// FileCheck requests distinct paths (/.git, /config.php) rather than the base URL,
-						// so a root-URL 403 baseline should not suppress path-level WAF blocks.
-						const fileCheckBaseline = baselineProfile?.isOriginBlocked ? undefined : baselineProfile;
-						const { blocked, verdict, baselineNote } = evaluateWAFVerdict(
-							itemStatus,
-							bodyText,
-							wafDetectionResult,
-							res?.response?.headers,
-							currentPayload,
-							fileCheckBaseline,
-						);
-
-						let userAgentBypass: UserAgentBypassInfo | undefined;
-						if (legitUserAgents.length && blocked && (itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')) {
-							userAgentBypass = await probeUserAgentBypass(
-								(ua) =>
-									sendRequest(
-										fileUrl,
-										'GET',
-										undefined,
-										{ ...(headersObj || {}), 'User-Agent': ua },
-										undefined,
-										followRedirect,
-										useEnhancedPayloads,
-										detectedWAFType,
-										undefined,
-										options,
-									),
-								legitUserAgents,
-								wafDetectionResult,
-								currentPayload,
-								fileCheckBaseline,
-							);
-						}
-
-						let ipHeaderBypass: IpHeaderBypassInfo | undefined;
-						if (trustedIpHeaders.length && blocked && (itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')) {
-							ipHeaderBypass = await probeIpHeaderBypass(
-								(hName, hVal) =>
-									sendRequest(
-										fileUrl,
-										'GET',
-										undefined,
-										{ ...(headersObj || {}), [hName]: hVal },
-										undefined,
-										followRedirect,
-										useEnhancedPayloads,
-										detectedWAFType,
-										undefined,
-										options,
-									),
-								trustedIpHeaders,
-								wafDetectionResult,
-								currentPayload,
-								fileCheckBaseline,
-							);
-						}
-
-						return {
-							category,
-							payload: currentPayload,
-							method: 'GET',
-							status: itemStatus,
-							is_redirect: res ? res.is_redirect : false,
-							responseTime: res ? res.responseTime : 0,
-							wafDetected: wafDetectionResult?.detected || false,
-							wafType: detectedWAFType || 'Unknown',
-							blocked,
-							verdict,
-							...(baselineNote ? { baselineNote } : {}),
-							error: itemError,
-							userAgentBypass,
-							...(ipHeaderBypass ? { ipHeaderBypass } : {}),
-						};
-					});
+					pageTasks.push(pathTask(category, currentPayload, fileUrl));
 				}
 				offset++;
 			}

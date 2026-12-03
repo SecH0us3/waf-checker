@@ -2,6 +2,7 @@ import { handleApiCheckFiltered, handleApiCheckWithEnvelope } from './handlers/c
 import { handleWAFDetection } from './handlers/waf-detect';
 import { handleHTTPManipulation } from './handlers/http-manip';
 import { handleSarifReport } from './handlers/report';
+import { handleOpenRedirect } from './handlers/open-redirect';
 import {
 	isValidTargetUrl,
 	isValidOriginIp,
@@ -101,6 +102,20 @@ export default {
 			const url = urlObj.searchParams.get('url');
 			if (url && !isValidTargetUrl(url)) return new Response(JSON.stringify({ error: 'Invalid URL or restricted IP' }), { status: 400 });
 			return await handleWAFDetection(request);
+		}
+		if (urlObj.pathname === '/api/open-redirect') {
+			const url = urlObj.searchParams.get('url');
+			if (!url) return new Response(JSON.stringify({ error: 'Missing url parameter' }), { status: 400 });
+			if (!isValidTargetUrl(url.replace(/\{PAYLOAD\}/g, ''))) {
+				return new Response(JSON.stringify({ error: 'Invalid URL or restricted IP' }), { status: 400 });
+			}
+			if (isSelfScan(url)) {
+				return new Response(JSON.stringify({ error: 'self-scan refused', code: 'SELF_SCAN_REFUSED' }), {
+					status: 422,
+					headers: { 'content-type': 'application/json; charset=UTF-8' },
+				});
+			}
+			return await handleOpenRedirect(request);
 		}
 		if (urlObj.pathname === '/api/check') {
 			const url = urlObj.searchParams.get('url');

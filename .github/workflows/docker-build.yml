@@ -53,6 +53,9 @@ jobs:
         run: |
           echo "PLATFORM_PAIR=${PLATFORM//\//-}" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}-cli" >> "$GITHUB_ENV"
+          # Rebuild the `apk upgrade` layer at least daily; otherwise the gha cache
+          # keeps an old layer and Trivy flags Alpine CVEs that are already fixed.
+          echo "APK_CACHE_BUST=$(date -u +%Y-%m-%d)" >> "$GITHUB_ENV"
 
       - name: Checkout repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -89,6 +92,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           load: true
           tags: waf-checker-cli:scan
+          build-args: APK_CACHE_BUST=${{ env.APK_CACHE_BUST }}
           cache-from: type=gha,scope=${{ env.PLATFORM_PAIR }}
 
       - name: Scan Docker image with Trivy
@@ -117,6 +121,7 @@ jobs:
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
           tags: ${{ env.IMAGE }}
+          build-args: APK_CACHE_BUST=${{ env.APK_CACHE_BUST }}
           outputs: ${{ env.PUSH == 'true' && 'type=image,push-by-digest=true,name-canonical=true,push=true' || 'type=cacheonly' }}
           cache-from: type=gha,scope=${{ env.PLATFORM_PAIR }}
           cache-to: type=gha,mode=max,scope=${{ env.PLATFORM_PAIR }}

@@ -21,6 +21,9 @@ import {
 	diffScans,
 	parseStoredReport,
 	ScanDiff,
+	detectOpenRedirect,
+	isValidCanaryHost,
+	DEFAULT_OPEN_REDIRECT_CANARY,
 } from '@waf-checker/core';
 import { writeReport, deduceFormat, ReportFormat, toBatchSummaries } from './report';
 
@@ -302,6 +305,54 @@ program
 			console.log();
 		} catch (err: any) {
 			console.error(`Error: WAF detection failed: ${err.message}`);
+			process.exit(1);
+		}
+	});
+
+// Command: open-redirect
+program
+	.command('open-redirect <url>')
+	.description('Detect path-based Open Redirect (e.g. https://example.com/%2fevil.com -> Location: //evil.com)')
+	.option('-p, --proxy <url>', 'Proxy URL (HTTP/HTTPS)')
+	.option('--canary <host>', `Attacker host injected into the probe paths (default: ${DEFAULT_OPEN_REDIRECT_CANARY})`)
+	.option('--allow-local', 'Allow testing localhost, 127.0.0.1, and private IP ranges (Docker/LAN)', false)
+	.option('-k, --insecure', 'Skip TLS certificate verification (like curl -k)', false)
+	.option('--fail-on-finding', 'Exit with exit code 1 if an open redirect is found', false)
+	.option('--json', 'Output results in JSON format')
+	.action(async (url: string, options: any) => {
+		const allowLocal = Boolean(options.allowLocal);
+		try {
+			if (!isValidTargetUrl(url, { allowLocal })) {
+				console.error(colors.red(`Error: Invalid target URL "${url}" or restricted IP.`));
+				process.exit(1);
+			}
+			if (options.canary !== undefined && !isValidCanaryHost(String(options.canary))) {
+				console.error(colors.red(`Error: --canary "${options.canary}" must be a plain host name (e.g. evil.com).`));
+				process.exit(1);
+			}
+
+			const customFetch = getFetch({ proxy: options.proxy, insecure: Boolean(options.insecure) });
+			const report = await detectOpenRedirect(url, { fetch: customFetch, canaryHost: options.canary, allowLocal, quiet: true });
+
+			if (options.json) {
+				console.log(JSON.stringify(report, null, 2));
+			} else {
+				console.log(`\n=== Open Redirect Results for ${colors.cyan(redactUrl(report.target))} ===`);
+				console.log(`Canary host: ${colors.bold(report.canaryHost)}`);
+				console.log(`Probes:      ${report.probes.length}`);
+				console.log(`Status:      ${report.vulnerable ? colors.red('⚠️  OPEN REDIRECT FOUND') : colors.green('✅ No open redirect detected')}`);
+				console.log();
+				for (const p of report.probes) {
+					const mark = p.vulnerable ? colors.red('VULN') : p.status === 'ERR' || p.status === 'BLOCKED' ? colors.yellow(String(p.status)) : colors.dim(' ok ');
+					const dest = p.location ? ` -> ${p.vulnerable ? colors.red(p.location) : colors.dim(p.location)}${p.via === 'refresh' ? colors.dim(' (Refresh)') : ''}` : '';
+					console.log(`  [${mark}] ${String(p.status).padEnd(3)} ${p.url}${dest}`);
+				}
+				console.log();
+			}
+
+			if (report.vulnerable && options.failOnFinding) process.exit(1);
+		} catch (err: any) {
+			console.error(`Error: Open redirect test failed: ${err.message}`);
 			process.exit(1);
 		}
 	});
@@ -589,6 +640,19 @@ checkCmd
 				console.log('--------------------------------------------------------------------------------');
 			}
 
+			// Open redirects: a response that sent the client to evil.com
+			// (e.g. GET /%2fevil.com -> Location: //evil.com).
+			const openRedirects = results.filter((r: any) => r.openRedirect);
+			if (openRedirects.length > 0) {
+				console.log(`\n${colors.red('↪️  OPEN REDIRECT DETECTED:')}`);
+				console.log('--------------------------------------------------------------------------------');
+				openRedirects.forEach((r: any) => {
+					const via = r.openRedirect.via === 'refresh' ? ' (Refresh header)' : '';
+					console.log(`  • [${r.method}] ${colors.bold(String(r.payload))} ${colors.yellow(String(r.status))} ${colors.red(`→ ${r.openRedirect.location}`)}${via}`);
+				});
+				console.log('--------------------------------------------------------------------------------');
+			}
+
 			if (reverseReport) {
 				console.log(`\n=== 🕵️ WAF Reverse Engineering & CRS Matrix for ${colors.cyan(url)} ===`);
 				console.log(`  🛡️ CRS Active Rules:  ${colors.green(`${reverseReport.crsSummary.active} / ${reverseReport.crsSummary.total} (${reverseReport.crsSummary.activePercent}%)`)}`);
@@ -672,8 +736,9 @@ checkCmd
 				}
 			}
 
-			if (options.failOnBypass && (bypassed.length > 0 || uaBypasses.length > 0 || ipBypasses.length > 0)) {
+			if (options.failOnBypass && (bypassed.length > 0 || uaBypasses.length > 0 || ipBypasses.length > 0 || openRedirects.length > 0)) {
 				const parts = [];
+				if (openRedirects.length > 0) parts.push(`${openRedirects.length} open redirect(s)`);
 				if (bypassed.length > 0) parts.push(`${bypassed.length} bypass(es)`);
 				if (uaBypasses.length > 0) parts.push(`${uaBypasses.length} User-Agent allow-list bypass(es)`);
 				if (ipBypasses.length > 0) parts.push(`${ipBypasses.length} Trusted IP header allow-list bypass(es)`);

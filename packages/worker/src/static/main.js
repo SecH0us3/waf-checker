@@ -236,6 +236,26 @@ function renderReport(results, falsePositiveMode = false) {
 		}
 	}
 
+	// Open redirect: the target sent the client to evil.com (e.g. /%2fevil.com -> //evil.com).
+	if (!falsePositiveMode) {
+		const openRedirects = results.filter((r) => r.openRedirect);
+		if (openRedirects.length > 0) {
+			const list = openRedirects
+				.slice(0, 5)
+				.map((r) => `<code>${escapeHtml(r.payload)}</code> → <code>${escapeHtml(r.openRedirect.location)}</code>`)
+				.join(', ');
+			const more = openRedirects.length > 5 ? `, +${openRedirects.length - 5}` : '';
+			html += `<div class="alert alert-danger d-flex align-items-start gap-2 mb-3" role="alert">
+      <span style="font-size:1.4rem;line-height:1;">↪️</span>
+      <div>
+        <strong>Open Redirect Detected (${openRedirects.length})</strong>
+        <div class="small mt-1">The target redirects to an attacker-controlled host: ${list}${more}.</div>
+        <div class="small mt-1"><b>Remediation:</b> never build redirect targets from the request path; reject or normalize paths starting with <code>//</code>, <code>/\\</code> or encoded slashes (<code>%2f</code>, <code>%5c</code>) before issuing redirects.</div>
+      </div>
+    </div>`;
+		}
+	}
+
 	// Add WAF detection info if available
 	if (results.length > 0 && results[0].wafDetected) {
 		html += `<div class="alert alert-info py-2 px-3 mb-2">
@@ -328,14 +348,18 @@ function renderReport(results, falsePositiveMode = false) {
 		} else if (r.baselineNote === 'custom_block_page') {
 			baselineBadge = `<span class="badge bg-success ms-2" title="Soft-block detected: status ${r.status} returned a WAF security block page">🛡️ Soft Block</span>`;
 		}
-		const rowClass = uaBadge || ipBadge ? ' class="ua-bypass-row"' : '';
+		let redirectBadge = '';
+		if (r.openRedirect && !falsePositiveMode) {
+			redirectBadge = `<span class="badge bg-danger ms-2" title="Response redirects to ${escapeHtml(r.openRedirect.target)}">↪️ Open redirect → ${escapeHtml(r.openRedirect.location)}</span>`;
+		}
+		const rowClass = uaBadge || ipBadge || redirectBadge ? ' class="ua-bypass-row"' : '';
 		html +=
 			`<tr data-status='${escapeHtml(String(r.status))}'${uaAttr}${ipAttr}${rowClass}>` +
 			`<td data-label='Category'>${escapeHtml(String(r.category ?? ''))}</td>` +
 			`<td class='text-center' data-label='Method'>${escapeHtml(String(r.method ?? ''))}</td>` +
 			`<td class='${status_class} text-center' data-label='Status'>${escapeHtml(String(r.status ?? ''))}</td>` +
 			`<td class='text-center' data-label='Response Time'>${escapeHtml(String(responseTime))}ms</td>` +
-			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${baselineBadge}</td>` +
+			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${redirectBadge}${baselineBadge}</td>` +
 			`</tr>`;
 	}
 	html += `</tbody></table>`;
@@ -1819,6 +1843,58 @@ function clearWAFResults() {
 	window.detectedWAF = null;
 }
 
+
+// Open Redirect detection (https://host/%2fevil.com -> Location: //evil.com)
+async function testOpenRedirect() {
+	const btn = document.getElementById('openRedirectBtn');
+	const url = getNormalizedUrlInput();
+	if (!url) {
+		alert('Please enter a URL first');
+		return;
+	}
+	btn.disabled = true;
+	const oldText = btn.textContent;
+	btn.textContent = 'Testing...';
+	try {
+		const response = await fetch(`/api/open-redirect?url=${encodeURIComponent(url)}`);
+		const data = await response.json();
+		if (response.ok) {
+			displayOpenRedirectResults(data);
+		} else {
+			alert(`Open redirect test failed: ${data.message || data.error || 'Unknown error'}`);
+		}
+	} catch (error) {
+		console.error('Open redirect test error:', error);
+		alert('Open redirect test failed. Please check the console for details.');
+	} finally {
+		btn.disabled = false;
+		btn.textContent = oldText;
+	}
+}
+
+function displayOpenRedirectResults(data) {
+	const resultsDiv = document.getElementById('results');
+	const probes = Array.isArray(data.probes) ? data.probes : [];
+	let html = '<div class="card mb-4"><div class="card-header"><h3>↪️ Open Redirect Test Results</h3></div><div class="card-body">';
+	html += data.vulnerable
+		? `<div class="alert alert-danger"><strong>⚠️ Open redirect found.</strong> The target redirects to <code>${escapeHtml(data.canaryHost)}</code> (${data.findings.length} of ${probes.length} probes).</div>`
+		: `<div class="alert alert-success"><strong>✅ No open redirect detected</strong> across ${probes.length} probes (canary <code>${escapeHtml(data.canaryHost)}</code>).</div>`;
+	if (probes.length > 0) {
+		html += '<div class="table-responsive"><table class="table table-sm"><thead><tr><th>Probe URL</th><th>Status</th><th>Redirects to</th><th>Result</th></tr></thead><tbody>';
+		probes.forEach((p) => {
+			const badge = p.vulnerable
+				? '<span class="badge bg-danger">⚠️ Open Redirect</span>'
+				: p.status === 'ERR' || p.status === 'BLOCKED'
+					? `<span class="badge bg-warning text-dark">${escapeHtml(p.error || String(p.status))}</span>`
+					: '<span class="badge bg-success">OK</span>';
+			const dest = p.location ? `<code>${escapeHtml(p.location)}</code>${p.via === 'refresh' ? ' <small class="text-muted">(Refresh)</small>' : ''}` : '<span class="text-muted">—</span>';
+			html += `<tr><td><code>${escapeHtml(p.url)}</code><br><small class="text-muted">${escapeHtml(p.description || '')}</small></td><td>${escapeHtml(String(p.status))}</td><td>${dest}</td><td>${badge}</td></tr>`;
+		});
+		html += '</tbody></table></div>';
+	}
+	html += '</div></div>';
+	resultsDiv.insertAdjacentHTML('afterbegin', html);
+}
 
 // HTTP Manipulation Testing functionality
 async function testHTTPManipulation() {
