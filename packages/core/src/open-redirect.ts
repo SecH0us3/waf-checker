@@ -1,6 +1,9 @@
-import { isValidTargetUrl, isInScopeRedirect, normalizeHostname } from './utils/security';
+import { isValidTargetUrl, isInScopeRedirect } from './utils/security';
+import { isCanaryHost, resolveRedirectTarget, parseRefreshUrl, DEFAULT_OPEN_REDIRECT_CANARY } from './utils/redirect';
 import { redactUrl } from './utils/payload-utils';
 import { MAX_REDIRECTS } from './check';
+
+export { isCanaryHost, resolveRedirectTarget, parseRefreshUrl, findCanaryRedirect, DEFAULT_OPEN_REDIRECT_CANARY } from './utils/redirect';
 
 /**
  * Path-based Open Redirect detection.
@@ -11,9 +14,6 @@ import { MAX_REDIRECTS } from './check';
  * which a browser follows off-site. We send the probe without following the
  * off-site hop and only inspect where the target tells the client to go.
  */
-
-/** Default attacker-controlled host injected into the probe paths. */
-export const DEFAULT_OPEN_REDIRECT_CANARY = 'evil.com';
 
 export interface OpenRedirectTechnique {
 	/** Short identifier, e.g. `encoded-slash`. */
@@ -85,41 +85,6 @@ const HOST_RE = /^(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-
 /** True for a plain DNS name usable as a canary (no scheme, port, path or IP). */
 export function isValidCanaryHost(host: string): boolean {
 	return HOST_RE.test(host.toLowerCase()) && !/^[\d.]+$/.test(host);
-}
-
-/** True when `host` is the canary host or one of its subdomains. */
-export function isCanaryHost(host: string, canaryHost: string): boolean {
-	const h = normalizeHostname(host);
-	const c = normalizeHostname(canaryHost);
-	if (!h || !c) return false;
-	return h === c || h.endsWith('.' + c);
-}
-
-/**
- * Resolve a redirect value the way a browser would, relative to the URL that
- * returned it. Returns null for values that cannot be resolved.
- */
-export function resolveRedirectTarget(location: string, requestUrl: string): string | null {
-	try {
-		return new URL(location.trim(), requestUrl).toString();
-	} catch {
-		return null;
-	}
-}
-
-/** Extract the URL from a `Refresh: 0; url=...` header (or meta refresh content). */
-export function parseRefreshUrl(value: string | null | undefined): string | null {
-	if (!value) return null;
-	// Parsed by hand (no backtracking regex): `<delay>[;,] [url=]<quoted or bare URL>`.
-	let rest = value.trim();
-	const delay = /^[\d.]*/.exec(rest)![0];
-	rest = rest.slice(delay.length).trim();
-	if (rest.startsWith(';') || rest.startsWith(',')) rest = rest.slice(1).trim();
-	else if (delay) return null; // `5` alone, or `5x`: no URL
-	if (/^url\s*=/i.test(rest)) rest = rest.slice(rest.indexOf('=') + 1).trim();
-	const quote = rest[0];
-	if ((quote === '"' || quote === "'") && rest.endsWith(quote) && rest.length >= 2) rest = rest.slice(1, -1).trim();
-	return rest || null;
 }
 
 /** Build the probe URLs for a target: at the origin root and, if different, under the target path. */

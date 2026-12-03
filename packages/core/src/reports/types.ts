@@ -32,6 +32,11 @@ export interface AuditResultItem {
 	 * headers (X-Forwarded-For, X-Real-IP, ...) bypassed the block.
 	 */
 	ipHeaderBypass?: IpHeaderBypassInfo;
+	/**
+	 * Set when the response sent the client to evil.com (3xx Location or Refresh),
+	 * e.g. the Open Redirect path probe `/%2fevil.com` answered with `Location: //evil.com`.
+	 */
+	openRedirect?: { location: string; target: string; via: 'location' | 'refresh' };
 }
 
 /** A single legitimate identity that turned a blocked request into a non-blocked one. */

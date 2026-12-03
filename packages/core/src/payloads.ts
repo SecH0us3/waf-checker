@@ -5,6 +5,12 @@ export type PayloadCategory = {
 	type: 'ParamCheck' | 'FileCheck' | 'Header';
 	payloads: string[];
 	falsePayloads: string[];
+	/**
+	 * Raw paths (sent as-is, never re-encoded) requested on the target origin in
+	 * addition to `payloads`, GET only. Used by Open Redirect for `/%2fevil.com`-style
+	 * probes; a response redirecting to evil.com is reported as `openRedirect`.
+	 */
+	pathPayloads?: string[];
 };
 
 export const PAYLOADS: Record<string, PayloadCategory> = DATA_PAYLOADS;

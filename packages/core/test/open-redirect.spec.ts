@@ -151,3 +151,53 @@ describe('detectOpenRedirect', () => {
 		expect(report.probes[0].status).toBe('ERR');
 	});
 });
+
+describe('Open Redirect category in the payload scan', () => {
+	it('requests /%2fevil.com raw and flags the redirect to evil.com', async () => {
+		const { handleApiCheckWithEnvelope } = await import('../src/check');
+		const seen: string[] = [];
+		const mockFetch = vi.fn(async (url: string) => {
+			seen.push(url);
+			if (url === 'https://example.com/%2fevil.com') return redirect('//evil.com/');
+			return new Response('ok', { status: 200 });
+		});
+		const env = await handleApiCheckWithEnvelope(
+			'https://example.com/app',
+			0,
+			['GET'],
+			['Open Redirect'],
+			undefined,
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch as any, quiet: true, calibrateBaseline: false, pageSize: 1000 },
+		);
+		// The encoded slash is sent as-is, not re-encoded to %252f.
+		expect(seen).toContain('https://example.com/%2fevil.com');
+		const hit = env.results.find((r) => r.payload === '/%2fevil.com')!;
+		expect(hit.status).toBe(301);
+		expect(hit.openRedirect).toEqual({ location: '//evil.com/', target: 'https://evil.com/', via: 'location' });
+		expect(env.results.filter((r) => r.openRedirect)).toHaveLength(1);
+		// Param payloads still run, and the total counts the path probes.
+		expect(env.results.some((r) => r.payload === '//evil.com' && r.method === 'GET')).toBe(true);
+		expect(env.total).toBe(env.results.length);
+	});
+
+	it('skips path probes in false-positive mode', async () => {
+		const { handleApiCheckWithEnvelope } = await import('../src/check');
+		const mockFetch = vi.fn(async () => new Response('ok', { status: 200 }));
+		const env = await handleApiCheckWithEnvelope('https://example.com', 0, ['GET'], ['Open Redirect'], undefined, false, undefined, true, false, false, false, false, false, undefined, undefined, {
+			fetch: mockFetch as any,
+			quiet: true,
+			calibrateBaseline: false,
+		});
+		expect(env.results.some((r) => r.payload.includes('%2f'))).toBe(false);
+	});
+});

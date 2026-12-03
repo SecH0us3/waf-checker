@@ -187,6 +187,8 @@ node packages/cli/dist/index.js detect <url>
 ```
 
 #### Open Redirect detection
+The regular scan's **Open Redirect** category (`check -c "Open Redirect"` or the sidebar checkbox) also requests these paths and marks any response that redirects to `evil.com`; `--fail-on-bypass` fails on them too. The dedicated command below adds same-site hop following and a custom canary host.
+
 Probe path-based open redirects such as `https://example.com/%2fevil.com`: if the target answers with a redirect to `evil.com` (`Location: //evil.com`, `/\evil.com`, `https://evil.com/...` or a `Refresh` header), it is reported as vulnerable. Same-site hops (e.g. trailing-slash canonicalization) are followed; the off-site hop is never requested.
 ```bash
 node packages/cli/dist/index.js open-redirect https://example.com

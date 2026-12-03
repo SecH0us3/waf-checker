@@ -221,6 +221,8 @@ export const BASE_PAYLOADS: Record<string, PayloadCategory> = {
 			'/login?Redirect=../../../..//evil.com',
 		],
 		falsePayloads: ['/login?Redirect=/'],
+		// Path-based: https://host/%2fevil.com -> Location: //evil.com
+		pathPayloads: ['/%2fevil.com', '/%2fevil.com/', '/%2Fevil.com', '/%2f%2fevil.com', '//evil.com/', '/%5cevil.com', '/%252fevil.com'],
 	},
 	'Sensitive Files': {
 		type: 'FileCheck',

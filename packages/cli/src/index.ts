@@ -640,6 +640,19 @@ checkCmd
 				console.log('--------------------------------------------------------------------------------');
 			}
 
+			// Open redirects: a response that sent the client to evil.com
+			// (e.g. GET /%2fevil.com -> Location: //evil.com).
+			const openRedirects = results.filter((r: any) => r.openRedirect);
+			if (openRedirects.length > 0) {
+				console.log(`\n${colors.red('↪️  OPEN REDIRECT DETECTED:')}`);
+				console.log('--------------------------------------------------------------------------------');
+				openRedirects.forEach((r: any) => {
+					const via = r.openRedirect.via === 'refresh' ? ' (Refresh header)' : '';
+					console.log(`  • [${r.method}] ${colors.bold(String(r.payload))} ${colors.yellow(String(r.status))} ${colors.red(`→ ${r.openRedirect.location}`)}${via}`);
+				});
+				console.log('--------------------------------------------------------------------------------');
+			}
+
 			if (reverseReport) {
 				console.log(`\n=== 🕵️ WAF Reverse Engineering & CRS Matrix for ${colors.cyan(url)} ===`);
 				console.log(`  🛡️ CRS Active Rules:  ${colors.green(`${reverseReport.crsSummary.active} / ${reverseReport.crsSummary.total} (${reverseReport.crsSummary.activePercent}%)`)}`);
@@ -723,8 +736,9 @@ checkCmd
 				}
 			}
 
-			if (options.failOnBypass && (bypassed.length > 0 || uaBypasses.length > 0 || ipBypasses.length > 0)) {
+			if (options.failOnBypass && (bypassed.length > 0 || uaBypasses.length > 0 || ipBypasses.length > 0 || openRedirects.length > 0)) {
 				const parts = [];
+				if (openRedirects.length > 0) parts.push(`${openRedirects.length} open redirect(s)`);
 				if (bypassed.length > 0) parts.push(`${bypassed.length} bypass(es)`);
 				if (uaBypasses.length > 0) parts.push(`${uaBypasses.length} User-Agent allow-list bypass(es)`);
 				if (ipBypasses.length > 0) parts.push(`${ipBypasses.length} Trusted IP header allow-list bypass(es)`);

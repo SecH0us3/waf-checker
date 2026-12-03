@@ -236,6 +236,26 @@ function renderReport(results, falsePositiveMode = false) {
 		}
 	}
 
+	// Open redirect: the target sent the client to evil.com (e.g. /%2fevil.com -> //evil.com).
+	if (!falsePositiveMode) {
+		const openRedirects = results.filter((r) => r.openRedirect);
+		if (openRedirects.length > 0) {
+			const list = openRedirects
+				.slice(0, 5)
+				.map((r) => `<code>${escapeHtml(r.payload)}</code> → <code>${escapeHtml(r.openRedirect.location)}</code>`)
+				.join(', ');
+			const more = openRedirects.length > 5 ? `, +${openRedirects.length - 5}` : '';
+			html += `<div class="alert alert-danger d-flex align-items-start gap-2 mb-3" role="alert">
+      <span style="font-size:1.4rem;line-height:1;">↪️</span>
+      <div>
+        <strong>Open Redirect Detected (${openRedirects.length})</strong>
+        <div class="small mt-1">The target redirects to an attacker-controlled host: ${list}${more}.</div>
+        <div class="small mt-1"><b>Remediation:</b> never build redirect targets from the request path; reject or normalize paths starting with <code>//</code>, <code>/\\</code> or encoded slashes (<code>%2f</code>, <code>%5c</code>) before issuing redirects.</div>
+      </div>
+    </div>`;
+		}
+	}
+
 	// Add WAF detection info if available
 	if (results.length > 0 && results[0].wafDetected) {
 		html += `<div class="alert alert-info py-2 px-3 mb-2">
@@ -328,14 +348,18 @@ function renderReport(results, falsePositiveMode = false) {
 		} else if (r.baselineNote === 'custom_block_page') {
 			baselineBadge = `<span class="badge bg-success ms-2" title="Soft-block detected: status ${r.status} returned a WAF security block page">🛡️ Soft Block</span>`;
 		}
-		const rowClass = uaBadge || ipBadge ? ' class="ua-bypass-row"' : '';
+		let redirectBadge = '';
+		if (r.openRedirect && !falsePositiveMode) {
+			redirectBadge = `<span class="badge bg-danger ms-2" title="Response redirects to ${escapeHtml(r.openRedirect.target)}">↪️ Open redirect → ${escapeHtml(r.openRedirect.location)}</span>`;
+		}
+		const rowClass = uaBadge || ipBadge || redirectBadge ? ' class="ua-bypass-row"' : '';
 		html +=
 			`<tr data-status='${escapeHtml(String(r.status))}'${uaAttr}${ipAttr}${rowClass}>` +
 			`<td data-label='Category'>${escapeHtml(String(r.category ?? ''))}</td>` +
 			`<td class='text-center' data-label='Method'>${escapeHtml(String(r.method ?? ''))}</td>` +
 			`<td class='${status_class} text-center' data-label='Status'>${escapeHtml(String(r.status ?? ''))}</td>` +
 			`<td class='text-center' data-label='Response Time'>${escapeHtml(String(responseTime))}ms</td>` +
-			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${baselineBadge}</td>` +
+			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${redirectBadge}${baselineBadge}</td>` +
 			`</tr>`;
 	}
 	html += `</tbody></table>`;
