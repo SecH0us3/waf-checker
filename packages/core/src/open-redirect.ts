@@ -110,9 +110,16 @@ export function resolveRedirectTarget(location: string, requestUrl: string): str
 /** Extract the URL from a `Refresh: 0; url=...` header (or meta refresh content). */
 export function parseRefreshUrl(value: string | null | undefined): string | null {
 	if (!value) return null;
-	const m = value.match(/^\s*\d*(?:\.\d*)?\s*[;,]?\s*(?:url\s*=\s*)?(['"]?)(.+?)\1\s*$/i);
-	if (!m || !m[2] || /^\d+$/.test(m[2])) return null;
-	return m[2].trim();
+	// Parsed by hand (no backtracking regex): `<delay>[;,] [url=]<quoted or bare URL>`.
+	let rest = value.trim();
+	const delay = /^[\d.]*/.exec(rest)![0];
+	rest = rest.slice(delay.length).trim();
+	if (rest.startsWith(';') || rest.startsWith(',')) rest = rest.slice(1).trim();
+	else if (delay) return null; // `5` alone, or `5x`: no URL
+	if (/^url\s*=/i.test(rest)) rest = rest.slice(rest.indexOf('=') + 1).trim();
+	const quote = rest[0];
+	if ((quote === '"' || quote === "'") && rest.endsWith(quote) && rest.length >= 2) rest = rest.slice(1, -1).trim();
+	return rest || null;
 }
 
 /** Build the probe URLs for a target: at the origin root and, if different, under the target path. */

@@ -18,7 +18,7 @@ describe('handleOpenRedirect handler', () => {
 		const data = (await response.json()) as any;
 		expect(data.vulnerable).toBe(true);
 		expect(data.findings[0].url).toBe('https://target.com/%2fevil.com');
-		expect(fetchSpy.mock.calls.every(([u]) => !String(typeof u === 'string' ? u : (u as Request).url).includes('://evil.com'))).toBe(true);
+		expect(fetchSpy.mock.calls.every(([u]) => new URL(typeof u === 'string' ? u : (u as Request).url).hostname === 'target.com')).toBe(true);
 	});
 
 	it('rejects a missing url, restricted targets and bad canaries', async () => {

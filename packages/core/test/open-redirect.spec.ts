@@ -58,6 +58,16 @@ describe('open redirect helpers', () => {
 		expect(parseRefreshUrl("0;URL='https://evil.com/'")).toBe('https://evil.com/');
 		expect(parseRefreshUrl('5')).toBeNull();
 		expect(parseRefreshUrl(null)).toBeNull();
+		expect(parseRefreshUrl('url=//evil.com')).toBe('//evil.com');
+		expect(parseRefreshUrl('0, "https://evil.com"')).toBe('https://evil.com');
+		expect(parseRefreshUrl('0;')).toBeNull();
+	});
+
+	it('parses long Refresh values in linear time', () => {
+		const start = Date.now();
+		parseRefreshUrl('0;' + '\t'.repeat(100000) + 'x');
+		parseRefreshUrl('\t'.repeat(100000));
+		expect(Date.now() - start).toBeLessThan(200);
 	});
 });
 
