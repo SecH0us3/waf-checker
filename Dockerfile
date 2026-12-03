@@ -31,8 +31,13 @@ COPY package.json package-lock.json ./
 COPY packages/core/package.json ./packages/core/
 COPY packages/cli/package.json ./packages/cli/
 
+# Changing this value (CI passes the current date) invalidates the layer below, so a
+# cached build cannot keep shipping Alpine packages from before the latest fixes.
+ARG APK_CACHE_BUST=none
+
 # Apply latest Alpine security patches, install production dependencies, and remove unneeded package manager tooling
-RUN apk upgrade --no-cache \
+RUN echo "apk cache bust: ${APK_CACHE_BUST}" \
+    && apk upgrade --no-cache \
     && npm ci --omit=dev \
     && npm cache clean --force \
     && rm -rf /root/.npm /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /opt/yarn* /usr/local/lib/node_modules/corepack
