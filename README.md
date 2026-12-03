@@ -186,6 +186,15 @@ Detect the WAF vendor behind a target URL:
 node packages/cli/dist/index.js detect <url>
 ```
 
+#### Open Redirect detection
+Probe path-based open redirects such as `https://example.com/%2fevil.com`: if the target answers with a redirect to `evil.com` (`Location: //evil.com`, `/\evil.com`, `https://evil.com/...` or a `Refresh` header), it is reported as vulnerable. Same-site hops (e.g. trailing-slash canonicalization) are followed; the off-site hop is never requested.
+```bash
+node packages/cli/dist/index.js open-redirect https://example.com
+```
+```bash
+node packages/cli/dist/index.js open-redirect https://example.com --canary attacker.example --json --fail-on-finding
+```
+
 #### Vulnerability payload audit
 Run an audit against a target URL:
 ```bash
@@ -441,6 +450,7 @@ The Cloudflare Worker exposes a public REST API consumed by scanners and fuzzers
 | Endpoint | Method | Description |
 |---|---|---|
 | `/api/waf-detect` | `GET` | Fingerprints WAF vendor, confidence score, and suggested bypasses. |
+| `/api/open-redirect` | `GET` | Detects path-based open redirects (`/%2fevil.com` → `Location: //evil.com`). Optional `canary` host param. |
 | `/api/check` | `GET`, `POST` | Probes target with attack payloads. Supports pagination & category filtering. |
 | `/api/virtual-patch` | `POST` | Generates remediation rules for Cloudflare, AWS, ModSec, NGINX, Caddy, HAProxy, Coraza. |
 | `/api/reverse-engineer` | `GET`, `POST` | Reverse engineers OWASP CRS rules, anomaly thresholds, and body limits. |

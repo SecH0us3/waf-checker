@@ -1820,6 +1820,58 @@ function clearWAFResults() {
 }
 
 
+// Open Redirect detection (https://host/%2fevil.com -> Location: //evil.com)
+async function testOpenRedirect() {
+	const btn = document.getElementById('openRedirectBtn');
+	const url = getNormalizedUrlInput();
+	if (!url) {
+		alert('Please enter a URL first');
+		return;
+	}
+	btn.disabled = true;
+	const oldText = btn.textContent;
+	btn.textContent = 'Testing...';
+	try {
+		const response = await fetch(`/api/open-redirect?url=${encodeURIComponent(url)}`);
+		const data = await response.json();
+		if (response.ok) {
+			displayOpenRedirectResults(data);
+		} else {
+			alert(`Open redirect test failed: ${data.message || data.error || 'Unknown error'}`);
+		}
+	} catch (error) {
+		console.error('Open redirect test error:', error);
+		alert('Open redirect test failed. Please check the console for details.');
+	} finally {
+		btn.disabled = false;
+		btn.textContent = oldText;
+	}
+}
+
+function displayOpenRedirectResults(data) {
+	const resultsDiv = document.getElementById('results');
+	const probes = Array.isArray(data.probes) ? data.probes : [];
+	let html = '<div class="card mb-4"><div class="card-header"><h3>↪️ Open Redirect Test Results</h3></div><div class="card-body">';
+	html += data.vulnerable
+		? `<div class="alert alert-danger"><strong>⚠️ Open redirect found.</strong> The target redirects to <code>${escapeHtml(data.canaryHost)}</code> (${data.findings.length} of ${probes.length} probes).</div>`
+		: `<div class="alert alert-success"><strong>✅ No open redirect detected</strong> across ${probes.length} probes (canary <code>${escapeHtml(data.canaryHost)}</code>).</div>`;
+	if (probes.length > 0) {
+		html += '<div class="table-responsive"><table class="table table-sm"><thead><tr><th>Probe URL</th><th>Status</th><th>Redirects to</th><th>Result</th></tr></thead><tbody>';
+		probes.forEach((p) => {
+			const badge = p.vulnerable
+				? '<span class="badge bg-danger">⚠️ Open Redirect</span>'
+				: p.status === 'ERR' || p.status === 'BLOCKED'
+					? `<span class="badge bg-warning text-dark">${escapeHtml(p.error || String(p.status))}</span>`
+					: '<span class="badge bg-success">OK</span>';
+			const dest = p.location ? `<code>${escapeHtml(p.location)}</code>${p.via === 'refresh' ? ' <small class="text-muted">(Refresh)</small>' : ''}` : '<span class="text-muted">—</span>';
+			html += `<tr><td><code>${escapeHtml(p.url)}</code><br><small class="text-muted">${escapeHtml(p.description || '')}</small></td><td>${escapeHtml(String(p.status))}</td><td>${dest}</td><td>${badge}</td></tr>`;
+		});
+		html += '</tbody></table></div>';
+	}
+	html += '</div></div>';
+	resultsDiv.insertAdjacentHTML('afterbegin', html);
+}
+
 // HTTP Manipulation Testing functionality
 async function testHTTPManipulation() {
 	const btn = document.getElementById('httpManipulationBtn');

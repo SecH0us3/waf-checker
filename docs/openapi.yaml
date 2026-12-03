@@ -51,6 +51,54 @@ paths:
         '500':
           $ref: '#/components/responses/InternalServerError'
 
+  /api/open-redirect:
+    get:
+      summary: Detect path-based open redirects
+      description: >-
+        Requests probe paths such as `/%2fevil.com`, `/%5cevil.com` and `//evil.com/` on the target and reports
+        a finding when the response redirects (Location or Refresh header) to the canary host. Same-site hops are
+        followed (up to 2); off-site hops are never requested.
+      parameters:
+        - name: url
+          in: query
+          required: true
+          schema:
+            type: string
+            format: uri
+          example: https://example.com
+        - name: canary
+          in: query
+          required: false
+          description: Host injected as the redirect destination. Defaults to evil.com.
+          schema:
+            type: string
+          example: evil.com
+      responses:
+        '200':
+          description: Open redirect report
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [target, canaryHost, vulnerable, findings, probes, timestamp]
+                properties:
+                  target: { type: string }
+                  canaryHost: { type: string }
+                  vulnerable: { type: boolean }
+                  findings:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenRedirectProbe' }
+                  probes:
+                    type: array
+                    items: { $ref: '#/components/schemas/OpenRedirectProbe' }
+                  timestamp: { type: string, format: date-time }
+        '400':
+          $ref: '#/components/responses/BadRequestError'
+        '422':
+          description: Self-scan refused
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+
   /api/check:
     get:
       summary: Run security payload check
@@ -442,6 +490,24 @@ components:
           type: string
           format: date-time
           description: Scan end, written to invocations[].endTimeUtc. Defaults to the report generation time.
+
+    OpenRedirectProbe:
+      type: object
+      properties:
+        technique: { type: string, example: encoded-slash }
+        description: { type: string }
+        url: { type: string, example: 'https://example.com/%2fevil.com' }
+        status:
+          oneOf:
+            - type: integer
+            - type: string
+              enum: [ERR, BLOCKED]
+        location: { type: [string, 'null'], example: //evil.com }
+        redirectTarget: { type: [string, 'null'], example: 'https://evil.com/' }
+        redirectChain: { type: array, items: { type: string } }
+        vulnerable: { type: boolean }
+        via: { type: [string, 'null'], enum: [location, refresh, null] }
+        error: { type: string }
 
     SarifTarget:
       type: object

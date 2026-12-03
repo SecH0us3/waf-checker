@@ -4,6 +4,7 @@ export * from './encoding';
 export * from './http-manipulation';
 export * from './waf-detection';
 export * from './check';
+export * from './open-redirect';
 export * from './utils/security';
 export * from './utils/payload-utils';
 export * from './reports';
