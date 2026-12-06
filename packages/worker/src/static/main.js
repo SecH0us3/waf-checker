@@ -659,6 +659,45 @@ function showResultsSkeleton() {
 	el.innerHTML = `<div class="results-skeleton" aria-hidden="true"><div class="sk sk-head"></div>${rows}</div>`;
 }
 
+/** Show or hide the virtual-patch banner for a result set (bypasses and unprotected misses). */
+function updateVirtualPatchBanner(results, falsePositiveTest) {
+	const bypasses = results.filter((r) => r.status === 200 || r.status === '200');
+	const misses = results.filter((r) => {
+		const s = parseInt(String(r.status), 10);
+		return s === 404 || (s >= 500 && s < 600);
+	});
+	const vpBanner = document.getElementById('virtualPatchBanner');
+	const vpCountBadge = document.getElementById('virtualPatchBypassCount');
+	const vpTitle = document.getElementById('virtualPatchBannerTitle');
+	const vpSubtitle = document.getElementById('virtualPatchBannerSubtitle');
+	if (vpBanner && vpCountBadge) {
+		if ((bypasses.length > 0 || misses.length > 0) && !falsePositiveTest) {
+			if (bypasses.length > 0) {
+				vpCountBadge.textContent = bypasses.length;
+				if (vpTitle) {
+					vpTitle.textContent = misses.length > 0
+						? `WAF Bypass(es) & ${misses.length} Unprotected Miss(es) Detected!`
+						: 'WAF Bypass(es) Detected!';
+				}
+				if (vpSubtitle) {
+					vpSubtitle.textContent = 'Generate virtual patches to mitigate these bypasses.';
+				}
+			} else {
+				vpCountBadge.textContent = misses.length;
+				if (vpTitle) {
+					vpTitle.textContent = 'Unprotected Attack Vectors (404/5xx) Detected!';
+				}
+				if (vpSubtitle) {
+					vpSubtitle.textContent = 'These requests reached your origin — generate perimeter rules to block them.';
+				}
+			}
+			vpBanner.style.display = 'flex';
+		} else {
+			vpBanner.style.display = 'none';
+		}
+	}
+}
+
 // Throttling of the results table re-render while a scan is still paging.
 const PROGRESSIVE_RENDER_MIN_INTERVAL_MS = 250;
 const PROGRESSIVE_RENDER_COST_FACTOR = 3;
@@ -779,6 +818,8 @@ async function fetchResults() {
 	}
 	let page = 0;
 	let allResults = [];
+	// The request that produced this scan (minus paging), so a retest replays the same plan.
+	let scanRequestSnapshot = null;
 	let detectedWAFType = window.detectedWAF || null;
 	let wafDetection = null;
 	let cachedBaseline = null;
@@ -839,6 +880,14 @@ async function fetchResults() {
 				detectedWAF: detectedWAFType || '',
 				...(originIp ? { originIp } : {}),
 			});
+			if (page === 0) {
+				const snapshotParams = Object.fromEntries(params.entries());
+				delete snapshotParams.page;
+				scanRequestSnapshot = {
+					params: snapshotParams,
+					body: { payloadTemplate, customHeaders, detectedWAF: detectedWAFType, ...(originIp ? { originIp } : {}) },
+				};
+			}
 			const resp = await fetch(`/api/check?${params.toString()}`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -932,41 +981,16 @@ async function fetchResults() {
 		};
 
 		window.latestScanResults = allResults;
-		const bypasses = allResults.filter((r) => r.status === 200 || r.status === '200');
-		const misses = allResults.filter((r) => {
-			const s = parseInt(String(r.status), 10);
-			return s === 404 || (s >= 500 && s < 600);
-		});
-		const vpBanner = document.getElementById('virtualPatchBanner');
-		const vpCountBadge = document.getElementById('virtualPatchBypassCount');
-		const vpTitle = document.getElementById('virtualPatchBannerTitle');
-		const vpSubtitle = document.getElementById('virtualPatchBannerSubtitle');
-		if (vpBanner && vpCountBadge) {
-			if ((bypasses.length > 0 || misses.length > 0) && !falsePositiveTest) {
-				if (bypasses.length > 0) {
-					vpCountBadge.textContent = bypasses.length;
-					if (vpTitle) {
-						vpTitle.textContent = misses.length > 0
-							? `WAF Bypass(es) & ${misses.length} Unprotected Miss(es) Detected!`
-							: 'WAF Bypass(es) Detected!';
-					}
-					if (vpSubtitle) {
-						vpSubtitle.textContent = 'Generate virtual patches to mitigate these bypasses.';
-					}
-				} else {
-					vpCountBadge.textContent = misses.length;
-					if (vpTitle) {
-						vpTitle.textContent = 'Unprotected Attack Vectors (404/5xx) Detected!';
-					}
-					if (vpSubtitle) {
-						vpSubtitle.textContent = 'These requests reached your origin — generate perimeter rules to block them.';
-					}
-				}
-				vpBanner.style.display = 'flex';
-			} else {
-				vpBanner.style.display = 'none';
-			}
+		window.previousScanResults = null;
+		// When the server detected the WAF (not the browser), its type is on the results:
+		// pin it so a retest plans the same WAF-specific variations without re-detecting.
+		const knownWaf = allResults.find((r) => r.wafType && r.wafType !== 'Unknown');
+		if (scanRequestSnapshot && !scanRequestSnapshot.body.detectedWAF && knownWaf) {
+			scanRequestSnapshot.body.detectedWAF = knownWaf.wafType;
+			scanRequestSnapshot.params.detectedWAF = knownWaf.wafType;
 		}
+		window.lastScanRequest = scanRequestSnapshot;
+		updateVirtualPatchBanner(allResults, falsePositiveTest);
 
 		document.getElementById('results').innerHTML = renderReport(allResults, falsePositiveTest);
 		document.getElementById('results').scrollIntoView({ behavior: 'smooth' });
@@ -974,6 +998,7 @@ async function fetchResults() {
 
 		// Show export controls
 		showExportControls();
+		updateRetestButton();
 
 		// Hide description text
 		const descEl = document.querySelector('.description-waf-check');
@@ -995,6 +1020,163 @@ async function fetchResults() {
 }
 if (typeof window !== 'undefined') {
 	window.fetchResults = fetchResults;
+}
+
+// --- Retest: replay only the findings that got past the WAF ---
+
+/** Show the Retest button in the export bar when the last scan has findings to replay. */
+function updateRetestButton() {
+	const btn = document.getElementById('retestBtn');
+	if (!btn) return;
+	const results = window.latestScanResults;
+	const settings = currentTestSession && currentTestSession.settings;
+	const count = results && window.lastScanRequest && !(settings && settings.falsePositiveTest) ? retestSelectTargets(results).length : 0;
+	const label = document.getElementById('retestCount');
+	if (label) label.textContent = String(count);
+	btn.style.display = count > 0 ? '' : 'none';
+}
+
+function renderRetestSummary(summary, previousCount) {
+	const retested = summary.total - summary.notRetested.length;
+	const rows = (entries, cls) =>
+		entries
+			.slice(0, 10)
+			.map(
+				(e) =>
+					`<li class="${cls}"><strong>${escapeHtml(e.category)}</strong> (${escapeHtml(e.method)})${e.status !== undefined ? ` — now ${escapeHtml(String(e.status))}` : ''} <code>${escapeHtml(String(e.payload).slice(0, 80))}</code></li>`,
+			)
+			.join('');
+	const more = (entries) => (entries.length > 10 ? `<li class="text-muted">… and ${entries.length - 10} more (all are in the table below)</li>` : '');
+	let html = `<div class="alert ${summary.stillOpen.length ? 'alert-warning' : 'alert-success'} mb-3" role="region" aria-label="Retest summary">
+    <div class="d-flex flex-wrap align-items-center gap-3 mb-1">
+      <strong>🔁 Retest of ${summary.total} finding(s)</strong>
+      <span class="badge bg-success">Closed ${summary.closed.length}/${retested}</span>
+      <span class="badge ${summary.stillOpen.length ? 'bg-danger' : 'bg-success'}">Still open ${summary.stillOpen.length}</span>
+      ${summary.inconclusive.length ? `<span class="badge bg-secondary">Inconclusive ${summary.inconclusive.length}</span>` : ''}
+      ${summary.notRetested.length ? `<span class="badge bg-warning text-dark">Not retested ${summary.notRetested.length}</span>` : ''}
+    </div>
+    <div class="small text-muted">Showing only the ${summary.total} retested findings, not the ${previousCount} results of the full scan. Exports now contain these retested results; run a new scan to see everything.</div>`;
+	if (summary.stillOpen.length) html += `<div class="small mt-2"><strong>Still getting past the WAF:</strong><ul class="mb-1">${rows(summary.stillOpen, 'text-danger')}${more(summary.stillOpen)}</ul></div>`;
+	if (summary.inconclusive.length) html += `<div class="small mt-2"><strong>Inconclusive (error, origin block or challenged baseline):</strong><ul class="mb-1">${rows(summary.inconclusive, '')}${more(summary.inconclusive)}</ul></div>`;
+	if (summary.notRetested.length) html += `<div class="small mt-2 text-warning-emphasis">${summary.notRetested.length} finding(s) were not part of the replayed plan (the target or the WAF-specific variations changed since the scan).</div>`;
+	return html + '</div>';
+}
+
+async function retestOpenFindings() {
+	const snapshot = window.lastScanRequest;
+	const previous = window.latestScanResults;
+	const checkBtn = document.getElementById('checkBtn');
+	const retestBtn = document.getElementById('retestBtn');
+	if (!snapshot || !previous || !checkBtn || checkBtn.disabled) return;
+
+	const targets = retestSelectTargets(previous);
+	if (targets.length === 0) {
+		updateRetestButton();
+		return;
+	}
+	const falsePositiveTest = snapshot.params.falsePositiveTest === '1';
+	if (targets.length > RETEST_MAX_FINDINGS) {
+		const resultsEl = document.getElementById('results');
+		if (resultsEl) {
+			resultsEl.insertAdjacentHTML(
+				'afterbegin',
+				`<div class="alert alert-warning mb-3"><strong>Too many findings to retest at once:</strong> ${targets.length} (the limit is ${RETEST_MAX_FINDINGS}). Fix or patch the most severe ones first and run a new scan, or retest from the CLI (<code>--retest</code>).</div>`,
+			);
+		}
+		return;
+	}
+	const keys = targets.map(retestTestKey);
+
+	checkBtn.disabled = true;
+	if (retestBtn) retestBtn.disabled = true;
+	const cancelBtn = document.getElementById('cancelBtn');
+	if (cancelBtn) cancelBtn.style.display = 'flex';
+	const setProgress = (text) => {
+		if (retestBtn) retestBtn.innerHTML = `<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span> ${text}`;
+	};
+	setProgress('Retesting…');
+
+	const retestResults = [];
+	let failure = null;
+	let cancelled = false;
+	try {
+		const controller = new AbortController();
+		currentAbortController = controller;
+		let page = 0;
+		let baseline = null;
+		for (;;) {
+			// Cancel Scan clears currentAbortController, so check the local one.
+			if (controller.signal.aborted) {
+				cancelled = true;
+				break;
+			}
+			// Most pages of a retest contain few or no matching tests (the plan is paged in full),
+			// so ask for big pages; the server still clamps them to its per-request budget.
+			const params = new URLSearchParams({ ...snapshot.params, pageSize: String(RETEST_PAGE_SIZE), page: String(page), envelope: '1' });
+			const resp = await fetch(`/api/check?${params.toString()}`, {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ ...snapshot.body, onlyTests: keys, ...(baseline ? { baseline } : {}) }),
+				signal: controller.signal,
+			});
+			if (!resp.ok) {
+				const text = await resp.text().catch(() => '');
+				failure = `Server error ${resp.status}`;
+				try {
+					const json = JSON.parse(text);
+					if (json && json.error) failure = json.error;
+				} catch {
+					if (text && text.length < 200) failure = text;
+				}
+				break;
+			}
+			const envelope = await resp.json();
+			if (!baseline && envelope.baseline) baseline = envelope.baseline;
+			for (const r of envelope.results || []) retestResults.push(r);
+			setProgress(`Retesting (${retestResults.length}/${targets.length})…`);
+			if (!envelope.hasMore) break;
+			page++;
+		}
+	} catch (e) {
+		if (e.name === 'AbortError') cancelled = true;
+		else failure = e.message || String(e);
+	} finally {
+		currentAbortController = null;
+		checkBtn.disabled = false;
+		if (retestBtn) {
+			retestBtn.disabled = false;
+			retestBtn.innerHTML = '🔁 Retest open findings (<span id="retestCount"></span>)';
+		}
+		if (cancelBtn) cancelBtn.style.display = 'none';
+	}
+
+	const resultsEl = document.getElementById('results');
+	if (cancelled || failure) {
+		const note = cancelled
+			? '<div class="alert alert-warning mb-3">Retest cancelled. The earlier results are unchanged.</div>'
+			: `<div class="alert alert-danger mb-3"><strong>Retest failed:</strong> ${escapeHtml(failure)}</div>`;
+		if (resultsEl) resultsEl.insertAdjacentHTML('afterbegin', note);
+		updateRetestButton();
+		return;
+	}
+
+	const summary = retestSummarize(targets, retestResults);
+	window.previousScanResults = previous;
+	window.latestScanResults = retestResults;
+	if (currentTestSession) {
+		currentTestSession.results = retestResults;
+		currentTestSession.totalTests = retestResults.length;
+	}
+	updateVirtualPatchBanner(retestResults, falsePositiveTest);
+	if (resultsEl) {
+		resultsEl.innerHTML = renderRetestSummary(summary, previous.length) + renderReport(retestResults, falsePositiveTest);
+		resultsEl.scrollIntoView({ behavior: 'smooth' });
+	}
+	highlightCategoryCheckboxesByResults(retestResults, falsePositiveTest);
+	updateRetestButton();
+}
+if (typeof window !== 'undefined') {
+	window.retestOpenFindings = retestOpenFindings;
 }
 
 async function runReverseEngineering() {

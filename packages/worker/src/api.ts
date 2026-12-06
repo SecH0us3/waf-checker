@@ -1,4 +1,5 @@
 import { parsePaddingFlags } from './request-flags';
+import { parseOnlyTests } from './only-tests';
 import { handleApiCheckFiltered, handleApiCheckWithEnvelope } from './handlers/check';
 import { handleWAFDetection } from './handlers/waf-detect';
 import { handleHTTPManipulation } from './handlers/http-manip';
@@ -156,6 +157,7 @@ export default {
 			let bodyDetectedWAF: string | undefined = undefined;
 			let bodyBaseline: any = undefined;
 			let bodyOriginIp: string | undefined = undefined;
+			let onlyTests: Set<string> | undefined = undefined;
 			if (request.method === 'POST') {
 				try {
 					const body: any = await request.json();
@@ -173,6 +175,17 @@ export default {
 					}
 					if (body && typeof body.originIp === 'string') {
 						bodyOriginIp = body.originIp;
+					}
+					if (body && body.onlyTests !== undefined) {
+						// Retest: run only these tests (scanTestKey values from an earlier scan).
+						const parsed = parseOnlyTests(body.onlyTests);
+						if (typeof parsed === 'string') {
+							return new Response(JSON.stringify({ error: parsed }), {
+								status: 400,
+								headers: { 'content-type': 'application/json; charset=UTF-8' },
+							});
+						}
+						onlyTests = parsed;
 					}
 				} catch (e) {
 					console.error('Error parsing request body:', e);
@@ -257,6 +270,7 @@ export default {
 					calibrateBaseline,
 					concurrency,
 					originIpOverride,
+					...(onlyTests ? { onlyTests } : {}),
 				},
 			);
 
