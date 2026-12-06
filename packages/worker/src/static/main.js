@@ -1040,13 +1040,13 @@ function renderRetestSummary(summary, previousCount) {
 	const retested = summary.total - summary.notRetested.length;
 	const rows = (entries, cls) =>
 		entries
-			.slice(0, 30)
+			.slice(0, 10)
 			.map(
 				(e) =>
 					`<li class="${cls}"><strong>${escapeHtml(e.category)}</strong> (${escapeHtml(e.method)})${e.status !== undefined ? ` — now ${escapeHtml(String(e.status))}` : ''} <code>${escapeHtml(String(e.payload).slice(0, 80))}</code></li>`,
 			)
 			.join('');
-	const more = (entries) => (entries.length > 30 ? `<li class="text-muted">… and ${entries.length - 30} more</li>` : '');
+	const more = (entries) => (entries.length > 10 ? `<li class="text-muted">… and ${entries.length - 10} more (all are in the table below)</li>` : '');
 	let html = `<div class="alert ${summary.stillOpen.length ? 'alert-warning' : 'alert-success'} mb-3" role="region" aria-label="Retest summary">
     <div class="d-flex flex-wrap align-items-center gap-3 mb-1">
       <strong>🔁 Retest of ${summary.total} finding(s)</strong>
@@ -1055,7 +1055,7 @@ function renderRetestSummary(summary, previousCount) {
       ${summary.inconclusive.length ? `<span class="badge bg-secondary">Inconclusive ${summary.inconclusive.length}</span>` : ''}
       ${summary.notRetested.length ? `<span class="badge bg-warning text-dark">Not retested ${summary.notRetested.length}</span>` : ''}
     </div>
-    <div class="small text-muted">Showing only the retested findings. Run a new scan to see everything (the ${previousCount} earlier results are replaced in the exports).</div>`;
+    <div class="small text-muted">Showing only the ${summary.total} retested findings, not the ${previousCount} results of the full scan. Exports now contain these retested results; run a new scan to see everything.</div>`;
 	if (summary.stillOpen.length) html += `<div class="small mt-2"><strong>Still getting past the WAF:</strong><ul class="mb-1">${rows(summary.stillOpen, 'text-danger')}${more(summary.stillOpen)}</ul></div>`;
 	if (summary.inconclusive.length) html += `<div class="small mt-2"><strong>Inconclusive (error, origin block or challenged baseline):</strong><ul class="mb-1">${rows(summary.inconclusive, '')}${more(summary.inconclusive)}</ul></div>`;
 	if (summary.notRetested.length) html += `<div class="small mt-2 text-warning-emphasis">${summary.notRetested.length} finding(s) were not part of the replayed plan (the target or the WAF-specific variations changed since the scan).</div>`;

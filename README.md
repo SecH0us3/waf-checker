@@ -103,6 +103,7 @@ SQL Injection, XSS, Command Injection, Path Traversal, SSRF, Local File Inclusio
 - Reports `Closed: N/M`, what is still open, and inconclusive results. Findings that the current options no longer plan (different categories, methods or payload options) are listed as *not retested*.
 - Retests what `--patch` generates rules for: unblocked 200 responses, User-Agent / IP-header allow-list bypasses and open redirects. Add `--retest-include-misses` for unblocked 404/5xx results.
 - Combine with `--fail-on-bypass` to keep CI red until every finding is closed.
+- **Web UI**: after a scan, the **🔁 Retest open findings (N)** button in the export bar replays the same request (same options, same WAF variations) for only those findings and shows a Closed / Still open / Inconclusive summary above the retested rows. The exports then contain the retested results. The browser selection logic (`retest.js`) is checked against the core's in CI so the two cannot drift.
 
 ---
 
