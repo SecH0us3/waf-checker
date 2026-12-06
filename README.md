@@ -52,6 +52,10 @@ All packages are thoroughly tested with automated unit, integration, property-ba
   - **Heuristic Pattern**: Generalized regular expressions covering the entire vulnerability class structure.
 - **Web UI Remediation Studio**: Interactive dashboard modal with live previews across all vendors, 1-click clipboard copy, format toggles, and file export.
 
+### 🎯 Severity & Fix-First Priorities
+- Every finding gets a `severity` (`critical` / `high` / `medium` / `low`) and a 0-10 `severityScore`: the category's impact tier (the same one SARIF uses), raised when the origin answered with content (`exposed`) and lowered when it served nothing (404/5xx). A payload bypass alone never reaches critical; a User-Agent / IP-header allow-list bypass does, because it lets every blocked request through.
+- Findings are grouped into a short **Fix First** list (category × kind, most severe first) with what to do about each: in the CLI summary, the Markdown report, the JSON report/`--json` (`priorities`), and the Web UI (panel + per-row badges). `summary.findingsBySeverity` counts findings per level.
+
 ### Attack Categories (28 total)
 SQL Injection, XSS, Command Injection, Path Traversal, SSRF, Local File Inclusion, Sensitive Files, Open Redirect, SSTI, XXE, NoSQL Injection, GraphQL Injection, JWT Attack (Header), JWT Attack (Param), Prototype Pollution (JSON Body), Prototype Pollution (URL/Param), LDAP Injection, XPath Injection, Spreadsheet Formula Injection, Log4Shell (JNDI), CRLF Injection, HTTP Parameter Pollution, User-Agent, IP Bypass, HTTP Request Smuggling, Web Cache Poisoning, UTF8/Unicode Bypass, WAF Inspection Limit Bypass (Padding).
 

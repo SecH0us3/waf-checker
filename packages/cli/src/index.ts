@@ -31,6 +31,7 @@ import {
 	summarizeRetest,
 	RetestSummary,
 	RetestEntry,
+	prioritizeFindings,
 } from '@waf-checker/core';
 import { writeReport, deduceFormat, ReportFormat, toBatchSummaries } from './report';
 import { Resolver } from 'node:dns/promises';
@@ -766,7 +767,13 @@ checkCmd
 			if (options.json) {
 				console.log(
 					JSON.stringify(
-						{ results, reverseEngineering: reverseReport, virtualPatches: patchReport, ...(retestSummary ? { retest: retestSummary } : {}) },
+						{
+							results,
+							priorities: prioritizeFindings(results),
+							reverseEngineering: reverseReport,
+							virtualPatches: patchReport,
+							...(retestSummary ? { retest: retestSummary } : {}),
+						},
 						null,
 						2,
 					),
@@ -852,7 +859,7 @@ checkCmd
 				console.log(colors.yellow('   (blocked normally, but let through when spoofing proxy/forwarding headers)'));
 				console.log('--------------------------------------------------------------------------------');
 				ipBypasses.slice(0, 50).forEach((r: any) => {
-					const headersList = r.ipHeaderBypass.hits.map((h: any) => `${h.header}: ${h.value}`).join(', ');
+					const headersList = r.ipHeaderBypass.hits.map((h: any) => `${h.headerName}: ${h.headerValue}`).join(', ');
 					const cat = colors.cyan(r.category);
 					const pay = colors.bold(String(r.payload).substring(0, 50));
 					console.log(`  • ${cat} [${r.method}] ${colors.green('403')} ${colors.red('→ bypassed')} via ${colors.red(headersList)}`);
@@ -875,6 +882,18 @@ checkCmd
 					console.log(`  • [${r.method}] ${colors.bold(String(r.payload))} ${colors.yellow(String(r.status))} ${colors.red(`→ ${r.openRedirect.location}`)}${via}`);
 				});
 				console.log('--------------------------------------------------------------------------------');
+			}
+
+			const priorities = prioritizeFindings(results);
+			if (priorities.length > 0) {
+				const sevColor = (s: string) => (s === 'critical' || s === 'high' ? colors.red : s === 'medium' ? colors.yellow : colors.dim);
+				console.log(`\n${colors.bold('🎯 FIX FIRST')} ${colors.dim('(grouped by category, most severe first)')}`);
+				priorities.forEach((p, i) => {
+					const sev = sevColor(p.severity)(`${p.severity.toUpperCase()} ${p.score.toFixed(1)}`);
+					console.log(`  ${i + 1}. [${sev}] ${colors.cyan(p.category)} — ${p.kind} × ${p.count}`);
+					if (p.examples[0]) console.log(colors.dim(`       e.g. ${p.examples[0].substring(0, 70)}`));
+					console.log(`       → ${p.action}`);
+				});
 			}
 
 			if (reverseReport) {

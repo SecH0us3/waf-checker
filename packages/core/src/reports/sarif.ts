@@ -1,3 +1,4 @@
+import { categorySeverityScore } from './severity';
 import { AuditResultItem, calculateAuditStats } from './types';
 import { ReverseEngineeringReport } from '../reverse-engineering/types';
 import { CORE_VERSION } from '../version';
@@ -58,33 +59,13 @@ const FINGERPRINT_KEY = 'wafCheckerFinding/v1';
  * A WAF bypass is a missing compensating control, not a confirmed vulnerability
  * in the origin, so nothing is scored critical. Within that ceiling categories
  * are tiered by what the payload class typically leads to if the origin is
- * vulnerable. First match wins.
+ * vulnerable (see categorySeverityScore in ./severity).
  */
-const SEVERITY_TIERS: ReadonlyArray<{ pattern: RegExp; score: string }> = [
-	// Server-side code execution, data store access, or reaching internal resources.
-	{
-		pattern: /sql|command|rce|log4shell|jndi|ssti|template|xxe|ssrf|traversal|file inclusion|lfi|rfi|smuggling|deserializ/i,
-		score: '8.0',
-	},
-	// Client-side injection, narrower server-side injection, auth/allow-list and inspection bypasses.
-	{
-		pattern: /xss|ldap|xpath|graphql|jwt|sensitive file|prototype|cache poison|padding|inspection limit|ip bypass|user-agent/i,
-		score: '7.0',
-	},
-	// Low direct impact on their own, or helper/obfuscation techniques.
-	{ pattern: /open redirect|crlf|parameter pollution|unicode|utf-?8|formula/i, score: '5.0' },
-];
-/** Unknown category: any bypass is still treated as high. */
-const DEFAULT_SECURITY_SEVERITY = '7.0';
+function securitySeverityForCategory(category: string): string {
+	return categorySeverityScore(category).toFixed(1);
+}
 
 type SarifLevel = 'error' | 'warning';
-
-function securitySeverityForCategory(category: string): string {
-	for (const tier of SEVERITY_TIERS) {
-		if (tier.pattern.test(category)) return tier.score;
-	}
-	return DEFAULT_SECURITY_SEVERITY;
-}
 
 function levelForSeverity(score: string): SarifLevel {
 	return parseFloat(score) >= 7 ? 'error' : 'warning';

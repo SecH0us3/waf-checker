@@ -3,10 +3,12 @@ export * from './sarif';
 export * from './junit';
 export * from './diff';
 export * from './retest';
+export * from './severity';
 
 import { AuditReportStats, AuditResultItem, calculateAuditStats } from './types';
 import { generateSARIFReport } from './sarif';
 import { generateJUnitReport } from './junit';
+import { prioritizeFindings } from './severity';
 import { ReverseEngineeringReport } from '../reverse-engineering/types';
 
 export function generateJSONReport(
@@ -18,6 +20,7 @@ export function generateJSONReport(
 	return JSON.stringify(
 		{
 			summary: stats,
+			priorities: prioritizeFindings(results),
 			results,
 		},
 		null,

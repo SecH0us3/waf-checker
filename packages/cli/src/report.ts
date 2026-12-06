@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { generateSARIFReport, generateMultiTargetSARIFReport, generateJUnitReport } from '@waf-checker/core';
+import { generateSARIFReport, generateMultiTargetSARIFReport, generateJUnitReport, prioritizeFindings } from '@waf-checker/core';
 import type { AuditResultItem, SarifTarget } from '@waf-checker/core';
 import { generateCheckHtml, generateBatchHtml } from './reports/html';
 import { generateMarkdownReport, generateBatchMarkdown } from './reports/markdown';
@@ -165,7 +165,7 @@ export function writeReport(
 
 	if (format === 'json') {
 		if (type === 'check') {
-			outputContent = JSON.stringify({ results, reverseEngineering, virtualPatches }, null, 2);
+			outputContent = JSON.stringify({ results, priorities: prioritizeFindings(results), reverseEngineering, virtualPatches }, null, 2);
 		} else {
 			outputContent = JSON.stringify(toBatchSummaries(results as BatchResult[]), null, 2);
 		}
