@@ -1,3 +1,4 @@
+import { parsePaddingFlags } from './request-flags';
 import { handleApiCheckFiltered, handleApiCheckWithEnvelope } from './handlers/check';
 import { handleWAFDetection } from './handlers/waf-detect';
 import { handleHTTPManipulation } from './handlers/http-manip';
@@ -200,8 +201,7 @@ export default {
 			const autoDetectWAF = urlObj.searchParams.get('autoDetectWAF') === '1';
 			const useEncodingVariations = urlObj.searchParams.get('useEncodingVariations') === '1';
 			const enableHTTPManipulation = urlObj.searchParams.get('httpManipulation') === '1';
-			const enablePadding = urlObj.searchParams.get('enablePadding') === '1' || Boolean(urlObj.searchParams.get('paddingSize'));
-			const paddingSize = urlObj.searchParams.get('paddingSize') || '16kb';
+			const { enablePadding, paddingSize } = parsePaddingFlags(urlObj.searchParams);
 			// Legitimate-User-Agent & Trusted-IP-Header bypass tests. Opt-in at the raw
 			// API; the UI/CLI enable them and pass spoofUserAgent=1 / spoofIpHeaders=1.
 			const spoofUserAgents = urlObj.searchParams.get('spoofUserAgent') === '1';
