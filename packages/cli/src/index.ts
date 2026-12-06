@@ -25,6 +25,12 @@ import {
 	isValidCanaryHost,
 	DEFAULT_OPEN_REDIRECT_CANARY,
 	isBaselineInconclusive,
+	AuditResultItem,
+	selectRetestTargets,
+	retestKeys,
+	summarizeRetest,
+	RetestSummary,
+	RetestEntry,
 } from '@waf-checker/core';
 import { writeReport, deduceFormat, ReportFormat, toBatchSummaries } from './report';
 
@@ -264,6 +270,51 @@ function runScanDiff(comparePath: string, current: any[]): ScanDiff | null {
 	return diff;
 }
 
+/** Load a previous report and pick the findings a --retest should replay. Exits on a bad report. */
+function loadRetestTargets(reportPath: string, includeMisses: boolean): AuditResultItem[] {
+	let previous: AuditResultItem[];
+	try {
+		previous = parseStoredReport(fs.readFileSync(reportPath, 'utf8'));
+	} catch (err: any) {
+		console.error(colors.red(`Error reading --retest report "${reportPath}": ${err.message}`));
+		process.exit(1);
+	}
+	return selectRetestTargets(previous, { includeMisses });
+}
+
+function printRetestSummary(summary: RetestSummary): void {
+	const fmt = (e: RetestEntry) => {
+		const tech = e.bypassTechnique ? ` [${e.bypassTechnique}]` : '';
+		const now = e.status !== undefined ? `  now: ${e.status}` : '';
+		return `    • ${e.category} (${e.method})${tech}${now}  payload: ${e.payload.substring(0, 80)}`;
+	};
+	const retested = summary.total - summary.notRetested.length;
+	console.log();
+	console.log(colors.cyan('🔁 Retest of previous findings'));
+	console.log(
+		`  ${colors.green(`Closed: ${summary.closed.length}/${retested}`)}  ·  ` +
+			`${summary.stillOpen.length > 0 ? colors.red(`Still open: ${summary.stillOpen.length}`) : colors.green('Still open: 0')}  ·  ` +
+			`Inconclusive: ${summary.inconclusive.length}` +
+			(summary.notRetested.length > 0 ? `  ·  ${colors.yellow(`Not retested: ${summary.notRetested.length}`)}` : ''),
+	);
+	if (summary.stillOpen.length > 0) {
+		console.log(colors.red('\n  ⚠️  Still getting past the WAF:'));
+		for (const e of summary.stillOpen.slice(0, 50)) console.log(colors.red(fmt(e)));
+		if (summary.stillOpen.length > 50) console.log(`    ... and ${summary.stillOpen.length - 50} more.`);
+	}
+	if (summary.inconclusive.length > 0) {
+		console.log(colors.yellow('\n  ❓ Inconclusive (error, origin block or challenged baseline):'));
+		for (const e of summary.inconclusive.slice(0, 20)) console.log(colors.yellow(fmt(e)));
+	}
+	if (summary.notRetested.length > 0) {
+		console.log(
+			colors.yellow(
+				`\n  ⚠️  ${summary.notRetested.length} finding(s) were not part of this scan's plan. Re-run with the same --methods, --categories and payload options (--advanced, --enhanced, --encoding-variations, --detected-waf/--auto-detect-waf, --false-positives) as the scan that produced the report.`,
+			),
+		);
+	}
+}
+
 // Command: detect
 program
 	.command('detect <url>')
@@ -401,6 +452,8 @@ checkCmd
 	.option('--fail-on-bypass', 'Exit with exit code 1 if any bypasses are detected', false)
 	.option('--compare <path>', 'Compare against a previous JSON report and show regressions/improvements (scan diff)')
 	.option('--fail-on-regression', 'Exit with exit code 1 if any payload blocked in the --compare report is no longer blocked', false)
+	.option('--retest <path>', 'Verify fixes: replay only the findings from a previous JSON report (200 bypasses, User-Agent/IP allow-list bypasses, open redirects) and report which are now closed. Use the same scan options as the run that produced the report. Combine with --fail-on-bypass to fail CI while any finding stays open')
+	.option('--retest-include-misses', 'With --retest, also replay unblocked 404/5xx results (like --patch-include-misses)', false)
 	.option('--allow-local', 'Allow testing localhost, 127.0.0.1, and private IP ranges (Docker/LAN)', false)
 	.option('--origin-ip <ip>', 'Resolve the target hostname to this known origin IP behind the WAF (Host header and TLS stay on the domain) to test whether the origin is reachable directly, past the WAF. Public IP only; not compatible with --proxy')
 	.option('-k, --insecure', 'Skip TLS certificate verification (like curl -k). Dangerous — disables protection against MITM; use only for trusted targets (e.g. with --origin-ip where the origin cert will not match the domain)', false)
@@ -442,6 +495,20 @@ checkCmd
 					process.exit(1);
 				}
 				requestLimit = n;
+			}
+
+			let retestTargets: AuditResultItem[] | undefined;
+			if (options.retest) {
+				if (requestLimit !== undefined) {
+					console.error(colors.red('Error: --retest cannot be combined with --limit/--max-requests (the limit would cut the plan before the findings are reached).'));
+					process.exit(1);
+				}
+				retestTargets = loadRetestTargets(options.retest, Boolean(options.retestIncludeMisses));
+				if (retestTargets.length === 0) {
+					console.log(colors.green(`No open findings in ${options.retest}: nothing to retest.`));
+					return;
+				}
+				if (!isQuiet) console.error(colors.cyan(`[+] Retesting ${retestTargets.length} finding(s) from ${options.retest}`));
 			}
 
 			if (options.insecure && !isQuiet) {
@@ -509,6 +576,7 @@ checkCmd
 					concurrency,
 					pageSize: requestLimit ?? ALL_PAYLOADS_PAGE_SIZE,
 					originIpOverride: originIp,
+					...(retestTargets ? { onlyTests: retestKeys(retestTargets) } : {}),
 				}
 			);
 
@@ -554,8 +622,16 @@ checkCmd
 				}
 			}
 
+			const retestSummary = retestTargets ? summarizeRetest(retestTargets, results) : undefined;
+
 			if (options.json) {
-				console.log(JSON.stringify({ results, reverseEngineering: reverseReport, virtualPatches: patchReport }, null, 2));
+				console.log(
+					JSON.stringify(
+						{ results, reverseEngineering: reverseReport, virtualPatches: patchReport, ...(retestSummary ? { retest: retestSummary } : {}) },
+						null,
+						2,
+					),
+				);
 				return;
 			}
 
@@ -718,6 +794,8 @@ checkCmd
 					console.error(colors.red(`Error writing HTML report: ${err.message}`));
 				}
 			}
+
+			if (retestSummary) printRetestSummary(retestSummary);
 
 			let scanDiff: ScanDiff | null = null;
 			if (options.compare) {

@@ -2,6 +2,7 @@ export * from './types';
 export * from './sarif';
 export * from './junit';
 export * from './diff';
+export * from './retest';
 
 import { AuditReportStats, AuditResultItem, calculateAuditStats } from './types';
 import { generateSARIFReport } from './sarif';

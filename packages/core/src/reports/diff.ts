@@ -97,7 +97,12 @@ const KEY_SEP = '\u0000';
  * collide with its plain form).
  */
 export function scanResultKey(item: AuditResultItem): string {
-	return [item.category, item.method, item.bypassTechnique ?? '', item.payload].join(KEY_SEP);
+	return scanTestKey(item.category, item.method, item.bypassTechnique, item.payload);
+}
+
+/** {@link scanResultKey} from its parts, for code that plans a test before it has a result. */
+export function scanTestKey(category: string, method: string, bypassTechnique: string | undefined, payload: string): string {
+	return [category, method, bypassTechnique ?? '', payload].join(KEY_SEP);
 }
 
 function toEntry(item: AuditResultItem, from: ScanStatus | undefined, to: ScanStatus | undefined): ScanDiffEntry {

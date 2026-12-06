@@ -13,6 +13,7 @@ import { isValidTargetUrl, isInScopeRedirect, applyOriginIpOverride } from './ut
 import { findCanaryRedirect } from './utils/redirect';
 import { substitutePayload, processCustomHeaders, randomUppercase, seededRandom, redactHeaders, redactUrl } from './utils/payload-utils';
 import { AuditResultItem, CheckResultEnvelope, UserAgentBypassInfo, IpHeaderBypassInfo } from './reports/types';
+import { scanTestKey } from './reports/diff';
 import { LegitUserAgent, resolveLegitUserAgents } from './payloads-data/legit-user-agents';
 import { TrustedIpHeader, resolveTrustedIpHeaders } from './payloads-data/trusted-ip-headers';
 import {
@@ -969,6 +970,14 @@ export interface CheckExecutionOptions {
 	 * sequential behavior unless specified). Automatically steps down on 429 responses.
 	 */
 	concurrency?: number;
+	/**
+	 * Run only the tests whose {@link scanResultKey} is in this set (fix
+	 * verification, see `selectRetestTargets`). Keys depend on the scan options,
+	 * so pass the same categories, methods and payload options as the scan that
+	 * produced them. Filtering happens inside the plan, so use a page that covers
+	 * the whole plan (the CLI's single page); `total` still counts the unfiltered plan.
+	 */
+	onlyTests?: ReadonlySet<string>;
 }
 
 export async function handleApiCheckWithEnvelope(
@@ -1291,6 +1300,9 @@ export async function handleApiCheckWithEnvelope(
 
 	const pageTasks: Array<() => Promise<AuditResultItem>> = [];
 	let stoppedEarly = false;
+	const onlyTests = options?.onlyTests;
+	const wantTest = (category: string, method: string, technique: string | undefined, payload: string) =>
+		!onlyTests || onlyTests.has(scanTestKey(category, method, technique, payload));
 
 	outerLoop: for (const [category, info] of payloadEntries) {
 		const checkType = info.type || 'ParamCheck';
@@ -1312,7 +1324,7 @@ export async function handleApiCheckWithEnvelope(
 							stoppedEarly = true;
 							break outerLoop;
 						}
-						if (offset >= start) {
+						if (offset >= start && wantTest(category, method, currentPayload !== payload ? 'Advanced' : 'Standard', currentPayload)) {
 							const detectedWAFType = detectedWAF || (wafDetectionResult?.detected ? wafDetectionResult.wafType : undefined);
 							let finalPayload = currentPayload;
 							const finalMethod = method;
@@ -1430,7 +1442,7 @@ export async function handleApiCheckWithEnvelope(
 					stoppedEarly = true;
 					break outerLoop;
 				}
-				if (offset >= start) {
+				if (offset >= start && wantTest(category, 'GET', undefined, pathPayload)) {
 					pageTasks.push(pathTask(category, pathPayload, baseUrl.replace(/\/$/, '') + pathPayload));
 				}
 				offset++;
@@ -1444,7 +1456,7 @@ export async function handleApiCheckWithEnvelope(
 					stoppedEarly = true;
 					break outerLoop;
 				}
-				if (offset >= start) {
+				if (offset >= start && wantTest(category, 'GET', undefined, payload)) {
 					const currentPayload = payload;
 					const fileUrl = baseUrl.replace(/\/$/, '') + '/' + currentPayload.replace(/^\//, '');
 					pageTasks.push(pathTask(category, currentPayload, fileUrl));
@@ -1476,7 +1488,7 @@ export async function handleApiCheckWithEnvelope(
 						stoppedEarly = true;
 						break outerLoop;
 					}
-					if (offset >= start) {
+					if (offset >= start && wantTest(category, method, undefined, payload)) {
 						const currentPayload = payload;
 						const currentHeadersObj = { ...headersObj };
 						const currentMethod = method;
