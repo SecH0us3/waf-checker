@@ -221,6 +221,12 @@ export function spfAddresses(txtRecords: string[]): string[] {
 	return [...out];
 }
 
+/** Comparable form of a redirect's Location header (lower case, no trailing slash), or undefined. */
+function redirectTarget(r: ProbeResponse): string | undefined {
+	const loc = r.headers.get('location');
+	return loc ? loc.trim().toLowerCase().replace(/\/+$/, '') : undefined;
+}
+
 function titleOf(body: string): string | undefined {
 	const m = /<title[^>]*>([^<]{1,200})<\/title>/i.exec(body);
 	return m ? m[1].trim().toLowerCase() : undefined;
@@ -237,6 +243,21 @@ export async function classifyProbe(probe: ProbeResponse | null, reference: Prob
 	if (det.detected) return { verdict: 'edge', reason: `answers with ${det.wafType} fingerprints (another edge node)` };
 
 	if (!reference) return { verdict: 'responds', reason: `HTTP ${probe.status}; no reference page through the WAF to compare with` };
+
+	// An error or block page through the WAF (often a challenge for a datacenter client) says
+	// nothing about what the real site serves, so nothing can be confirmed against it.
+	if (reference.status >= 400) {
+		return { verdict: 'responds', reason: `HTTP ${probe.status}; the page through the WAF was HTTP ${reference.status}, so it cannot be compared` };
+	}
+	// Two redirects match only if they lead to the same place: any server answers 301 to something,
+	// and empty redirect bodies all look alike.
+	if (reference.status >= 300) {
+		const refTarget = redirectTarget(reference);
+		if (probe.status === reference.status && refTarget && refTarget === redirectTarget(probe)) {
+			return { verdict: 'origin', reason: `same redirect as through the WAF (to ${refTarget})` };
+		}
+		return { verdict: 'responds', reason: `HTTP ${probe.status}; the page through the WAF is a redirect that this answer does not repeat` };
+	}
 
 	const sameStatus = probe.status === reference.status;
 	const similar = areBodiesStructurallySimilar(
@@ -275,7 +296,10 @@ export async function discoverOrigins(domain: string, deps: DiscoveryDeps, optio
 	const d = domain.toLowerCase();
 	const warnings: string[] = [];
 
-	const frontIps = await deps.resolveIps(d).catch(() => [] as string[]);
+	const frontIps = await deps.resolveIps(d).catch((err: any) => {
+		warnings.push(`DNS lookup of ${d} failed: ${err?.message ?? err}`);
+		return [] as string[];
+	});
 	if (frontIps.length === 0) warnings.push(`${d} does not resolve; the reference page through the WAF is unavailable.`);
 
 	// 1. Candidate host names, in priority order (see maxHosts). A name found several
@@ -356,6 +380,9 @@ export async function discoverOrigins(domain: string, deps: DiscoveryDeps, optio
 	// 4. Reference page through the WAF, then each candidate directly.
 	const reference = frontIps.length ? await deps.fetchHome(d).catch(() => null) : null;
 	if (frontIps.length && !reference) warnings.push(`No HTTP answer from ${d} through the WAF; candidates cannot be compared with it.`);
+	if (reference && reference.status >= 400) {
+		warnings.push(`The page through the WAF answered HTTP ${reference.status} (likely a block or challenge for this client), so candidates cannot be confirmed against it.`);
+	}
 	if (probing.length) log(`[+] Probing ${probing.length} candidate IP(s) with Host: ${d}...`);
 	const candidates = await mapLimit(probing, concurrency, async (c) => {
 		const probe = await deps.fetchHome(d, c.ip).catch(() => null);

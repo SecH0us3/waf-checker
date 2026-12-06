@@ -52,8 +52,10 @@ export function workerDiscoveryDeps(): DiscoveryDeps {
 			return rows.flatMap((r) => [r.name_value ?? '', r.common_name ?? '']);
 		},
 		async resolveIps(host) {
-			const [a, aaaa] = await Promise.all([doh(host, 'A').catch(() => []), doh(host, 'AAAA').catch(() => [])]);
-			return [...a, ...aaaa].map((r) => r.data);
+			const [a, aaaa] = await Promise.allSettled([doh(host, 'A'), doh(host, 'AAAA')]);
+			// No answer is []; both lookups failing is an outage and must not look like "does not resolve".
+			if (a.status === 'rejected' && aaaa.status === 'rejected') throw a.reason;
+			return [...(a.status === 'fulfilled' ? a.value : []), ...(aaaa.status === 'fulfilled' ? aaaa.value : [])].map((r) => r.data);
 		},
 		async resolveMx(domain) {
 			return (await doh(domain, 'MX')).map((r) => r.data.split(/\s+/)[1] ?? '').filter(Boolean);
@@ -78,7 +80,7 @@ export function workerDiscoveryDeps(): DiscoveryDeps {
 	};
 }
 
-/** `example.com`, `https://example.com/x` or `example.com:443` to a bare lower-case host name, or null. */
+/** `example.com` or `https://example.com/x` to a bare lower-case host name, or null (ports, IPs and local names are rejected). */
 export function normalizeDiscoveryDomain(raw: string): string | null {
 	let host = raw.trim();
 	if (/^https?:\/\//i.test(host)) {

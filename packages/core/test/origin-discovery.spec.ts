@@ -62,6 +62,23 @@ describe('classifyProbe', () => {
 		expect((await classifyProbe(edge, reference)).verdict).toBe('edge');
 	});
 
+	it('does not call two unrelated redirects the same site', async () => {
+		const redirect = (location?: string, status = 301) => resp(status, '', location ? { location } : {});
+		const ref = redirect('https://www.example.com/');
+		expect((await classifyProbe(redirect('https://www.example.com'), ref)).verdict).toBe('origin');
+		expect((await classifyProbe(redirect('https://default.host/'), ref)).verdict).toBe('responds');
+		expect((await classifyProbe(redirect(undefined), ref)).verdict).toBe('responds');
+		expect((await classifyProbe(redirect('https://www.example.com/', 302), ref)).verdict).toBe('responds');
+		expect((await classifyProbe(resp(200, page('Example Shop')), ref)).verdict).toBe('responds');
+	});
+
+	it('confirms nothing against an error or block page through the WAF', async () => {
+		const blocked = resp(403, page('Just a moment'));
+		const res = await classifyProbe(resp(403, page('Just a moment')), blocked);
+		expect(res.verdict).toBe('responds');
+		expect(res.reason).toMatch(/cannot be compared/);
+	});
+
 	it('reports no answer as unreachable', async () => {
 		expect((await classifyProbe(null, reference)).verdict).toBe('unreachable');
 	});
@@ -111,6 +128,23 @@ describe('discoverOrigins', () => {
 		expect(skipped['104.16.5.5']).toMatch(/Cloudflare/);
 		expect(skipped['10.0.0.5']).toMatch(/not a public IP/);
 		expect(report.warnings).toEqual([]);
+	});
+
+	it('warns when the reference page is a block and when DNS itself fails', async () => {
+		const blocked = await discoverOrigins('example.com', deps({ fetchHome: async (_d, ip) => (ip ? probes[ip] ?? null : resp(403, page('Just a moment'))) }));
+		expect(blocked.warnings.join(' ')).toMatch(/answered HTTP 403.*cannot be confirmed/);
+		expect(blocked.candidates.find((c) => c.ip === '93.184.216.34')?.verdict).toBe('responds');
+
+		const outage = await discoverOrigins(
+			'example.com',
+			deps({
+				resolveIps: async (h) => {
+					if (h === 'example.com') throw new Error('DNS lookup answered HTTP 503');
+					return dns[h] ?? [];
+				},
+			}),
+		);
+		expect(outage.warnings.join(' ')).toMatch(/DNS lookup of example\.com failed: DNS lookup answered HTTP 503/);
 	});
 
 	it('keeps going without CT and records the failure', async () => {
