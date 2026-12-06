@@ -1177,6 +1177,7 @@ async function retestOpenFindings() {
 }
 if (typeof window !== 'undefined') {
 	window.retestOpenFindings = retestOpenFindings;
+}
 
 // --- Origin discovery: find IPs that serve the target past the WAF ---
 
