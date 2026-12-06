@@ -9,6 +9,11 @@
  * the other follows.
  */
 
+/** Most findings one retest may name; equals MAX_ONLY_TESTS in src/only-tests.ts (checked by the parity test). */
+const RETEST_MAX_FINDINGS = 5000;
+/** Page size a retest asks for: most pages hold few matching tests, the server clamps it to its budget. */
+const RETEST_PAGE_SIZE = 200;
+
 /** Identity of one test across scans (category, method, technique, payload). */
 function retestTestKey(r) {
 	return [r.category, r.method, r.bypassTechnique == null ? '' : r.bypassTechnique, r.payload].join('\u0000');

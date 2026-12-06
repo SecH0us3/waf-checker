@@ -52,6 +52,13 @@ function buildResults(): AuditResultItem[] {
 }
 
 describe('Web UI retest.js parity with core', () => {
+	it('allows as many findings as the server accepts', () => {
+		const serverSource = readFileSync(fileURLToPath(new URL('../../worker/src/only-tests.ts', import.meta.url)), 'utf8');
+		const serverMax = Number(/MAX_ONLY_TESTS = (\d[\d_]*)/.exec(serverSource)?.[1].replace(/_/g, ''));
+		expect(serverMax).toBeGreaterThan(0);
+		expect(vm.runInContext('RETEST_MAX_FINDINGS', ui)).toBe(serverMax);
+	});
+
 	const results = buildResults();
 
 	it('builds the same test key as scanResultKey', () => {

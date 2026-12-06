@@ -1075,6 +1075,16 @@ async function retestOpenFindings() {
 		return;
 	}
 	const falsePositiveTest = snapshot.params.falsePositiveTest === '1';
+	if (targets.length > RETEST_MAX_FINDINGS) {
+		const resultsEl = document.getElementById('results');
+		if (resultsEl) {
+			resultsEl.insertAdjacentHTML(
+				'afterbegin',
+				`<div class="alert alert-warning mb-3"><strong>Too many findings to retest at once:</strong> ${targets.length} (the limit is ${RETEST_MAX_FINDINGS}). Fix or patch the most severe ones first and run a new scan, or retest from the CLI (<code>--retest</code>).</div>`,
+			);
+		}
+		return;
+	}
 	const keys = targets.map(retestTestKey);
 
 	checkBtn.disabled = true;
@@ -1088,17 +1098,26 @@ async function retestOpenFindings() {
 
 	const retestResults = [];
 	let failure = null;
+	let cancelled = false;
 	try {
-		currentAbortController = new AbortController();
+		const controller = new AbortController();
+		currentAbortController = controller;
 		let page = 0;
 		let baseline = null;
 		for (;;) {
-			const params = new URLSearchParams({ ...snapshot.params, page: String(page), envelope: '1' });
+			// Cancel Scan clears currentAbortController, so check the local one.
+			if (controller.signal.aborted) {
+				cancelled = true;
+				break;
+			}
+			// Most pages of a retest contain few or no matching tests (the plan is paged in full),
+			// so ask for big pages; the server still clamps them to its per-request budget.
+			const params = new URLSearchParams({ ...snapshot.params, pageSize: String(RETEST_PAGE_SIZE), page: String(page), envelope: '1' });
 			const resp = await fetch(`/api/check?${params.toString()}`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
 				body: JSON.stringify({ ...snapshot.body, onlyTests: keys, ...(baseline ? { baseline } : {}) }),
-				signal: currentAbortController.signal,
+				signal: controller.signal,
 			});
 			if (!resp.ok) {
 				const text = await resp.text().catch(() => '');
@@ -1119,7 +1138,8 @@ async function retestOpenFindings() {
 			page++;
 		}
 	} catch (e) {
-		failure = e.name === 'AbortError' ? 'Retest cancelled.' : e.message || String(e);
+		if (e.name === 'AbortError') cancelled = true;
+		else failure = e.message || String(e);
 	} finally {
 		currentAbortController = null;
 		checkBtn.disabled = false;
@@ -1131,8 +1151,11 @@ async function retestOpenFindings() {
 	}
 
 	const resultsEl = document.getElementById('results');
-	if (failure) {
-		if (resultsEl) resultsEl.insertAdjacentHTML('afterbegin', `<div class="alert alert-danger mb-3"><strong>Retest failed:</strong> ${escapeHtml(failure)}</div>`);
+	if (cancelled || failure) {
+		const note = cancelled
+			? '<div class="alert alert-warning mb-3">Retest cancelled. The earlier results are unchanged.</div>'
+			: `<div class="alert alert-danger mb-3"><strong>Retest failed:</strong> ${escapeHtml(failure)}</div>`;
+		if (resultsEl) resultsEl.insertAdjacentHTML('afterbegin', note);
 		updateRetestButton();
 		return;
 	}
