@@ -10,7 +10,8 @@ export function parsePaddingFlags(params: URLSearchParams): { enablePadding: boo
 	const enablePaddingParam = params.get('enablePadding');
 	const paddingSizeParam = params.get('paddingSize');
 	return {
-		enablePadding: enablePaddingParam !== null ? enablePaddingParam === '1' : Boolean(paddingSizeParam),
+		// An empty value (`enablePadding=`) counts as absent, as it always did for the size.
+		enablePadding: enablePaddingParam ? enablePaddingParam === '1' : Boolean(paddingSizeParam),
 		paddingSize: paddingSizeParam || '16kb',
 	};
 }

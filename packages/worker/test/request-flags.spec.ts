@@ -17,6 +17,15 @@ describe('parsePaddingFlags', () => {
 		expect(flags('paddingSize=8kb')).toEqual({ enablePadding: true, paddingSize: '8kb' });
 	});
 
+	it('treats an empty enablePadding as absent', () => {
+		expect(flags('enablePadding=&paddingSize=8kb')).toEqual({ enablePadding: true, paddingSize: '8kb' });
+		expect(flags('enablePadding=')).toEqual({ enablePadding: false, paddingSize: '16kb' });
+	});
+
+	it('only the value 1 turns padding on', () => {
+		for (const v of ['0', 'true', 'yes']) expect(flags(`enablePadding=${v}&paddingSize=16kb`).enablePadding).toBe(false);
+	});
+
 	it('is off by default', () => {
 		expect(flags('')).toEqual({ enablePadding: false, paddingSize: '16kb' });
 	});
