@@ -79,7 +79,8 @@ SQL Injection, XSS, Command Injection, Path Traversal, SSRF, Local File Inclusio
 - The most common real-world WAF bypass is an origin server that still accepts traffic from anywhere. `waf-checker origin-discover example.com` looks for one.
 - Collects candidate IPs passively: Certificate Transparency subdomains (crt.sh), common origin host names (`origin`, `direct`, `dev`, `staging`, `mail`…), MX hosts, and SPF `ip4:`/`ip6:` entries (`--names` adds your own).
 - Drops the front-door IPs, published Cloudflare edge ranges and non-public addresses, then requests the home page from each candidate with the domain's Host header/SNI and compares the answer with the page served through the WAF: `ORIGIN` (same page — the WAF can be skipped), `responds` (different content), `edge` (CDN/WAF fingerprints) or no answer.
-- Prints a ready `check … --origin-ip <ip> -k` command for each origin found; `--json` and `--fail-on-finding` for automation. Not available in the Worker (it would turn the Worker into a scanner of arbitrary IPs).
+- Prints a ready `check … --origin-ip <ip> -k` command for each origin found; `--json` and `--fail-on-finding` for automation.
+- **Web UI**: **🔎 Find origin IPs** under *Origin IP Override* runs the same search for the target's host (`GET /api/origin-discover?domain=…`) and offers *Use this IP* for each candidate. The Worker has no system resolver, so names are resolved over DNS-over-HTTPS (Cloudflare), and it is deliberately limited: at most 60 host names resolved, 15 IPs probed, 6 requests per client per hour (HTTP 429 beyond that). The CLI has none of these limits. Direct probes use the same `cf.resolveOverride` mechanism as the Origin IP Override of `/api/check`.
 
 ### HTTP Protocol Manipulation
 - HTTP Verb Tampering — test uncommon HTTP methods.

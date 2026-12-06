@@ -1177,6 +1177,54 @@ async function retestOpenFindings() {
 }
 if (typeof window !== 'undefined') {
 	window.retestOpenFindings = retestOpenFindings;
+
+// --- Origin discovery: find IPs that serve the target past the WAF ---
+
+function useOriginIp(ip) {
+	const input = document.getElementById('originIp');
+	if (!input) return;
+	input.value = ip;
+	safeStorage.setItem('wafchecker_originIp', ip);
+	input.focus();
+}
+if (typeof window !== 'undefined') {
+	window.useOriginIp = useOriginIp;
+}
+
+async function findOriginIps() {
+	const btn = document.getElementById('findOriginBtn');
+	const out = document.getElementById('originDiscoveryResults');
+	if (!btn || !out || btn.disabled) return;
+	const url = getNormalizedUrlInput();
+	let host = '';
+	try {
+		host = url ? new URL(url.replace(/\{PAYLOAD\}/g, 'x')).hostname : '';
+	} catch {}
+	if (!host) {
+		out.innerHTML = '<div class="small text-danger">Enter a target URL first.</div>';
+		return;
+	}
+	const label = btn.innerHTML;
+	btn.disabled = true;
+	btn.innerHTML = '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span> Searching…';
+	out.innerHTML = `<div class="small text-muted">Looking for IPs that serve <code>${escapeHtml(host)}</code> directly (Certificate Transparency, DNS, MX, SPF)… this can take up to a minute.</div>`;
+	try {
+		const resp = await fetch(`/api/origin-discover?domain=${encodeURIComponent(host)}`);
+		const data = await resp.json().catch(() => ({}));
+		if (!resp.ok) {
+			out.innerHTML = `<div class="small text-danger">${escapeHtml(data.error || `Server error ${resp.status}`)}</div>`;
+			return;
+		}
+		out.innerHTML = renderOriginDiscovery(data, escapeHtml);
+	} catch (e) {
+		out.innerHTML = `<div class="small text-danger">Origin discovery failed: ${escapeHtml(e.message || String(e))}</div>`;
+	} finally {
+		btn.disabled = false;
+		btn.innerHTML = label;
+	}
+}
+if (typeof window !== 'undefined') {
+	window.findOriginIps = findOriginIps;
 }
 
 async function runReverseEngineering() {

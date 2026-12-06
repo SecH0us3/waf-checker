@@ -146,4 +146,26 @@ describe('discoverOrigins', () => {
 		expect(report.candidates[0].ip).toBe('45.33.32.156');
 		expect(report.notProbed).toBeGreaterThan(0);
 	});
+
+	it('caps the host names it resolves, keeping MX, common names and interesting CT names first', async () => {
+		const resolved: string[] = [];
+		const report = await discoverOrigins(
+			'example.com',
+			deps({
+				ctNames: async () => ['zzz.example.com', 'aaa.example.com', 'dev.eu.example.com', 'bbb.example.com'],
+				resolveIps: async (h) => {
+					resolved.push(h);
+					return dns[h] ?? [];
+				},
+			}),
+			{ maxHosts: 29 },
+		);
+		// 1 front-door lookup + 29 hosts: the 26 distinct MX/common names, then 3 of the 4 CT
+		// names ("dev.eu" ranks ahead of the rest, which are alphabetical, so "zzz" is dropped).
+		expect(resolved).toHaveLength(30);
+		expect(resolved).toContain('dev.eu.example.com');
+		expect(resolved).toContain('bbb.example.com');
+		expect(resolved).not.toContain('zzz.example.com');
+		expect(report.warnings.join(' ')).toMatch(/Only the first 29 of 30 candidate host names/);
+	});
 });
