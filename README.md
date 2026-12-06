@@ -88,6 +88,12 @@ SQL Injection, XSS, Command Injection, Path Traversal, SSRF, Local File Inclusio
 - Diff a scan against a previously saved JSON report to surface **new bypasses** (previously blocked, now not), **newly blocked** payloads, and added/removed tests.
 - CI gate (`--fail-on-regression`) that fails only on *worsening* WAF posture, not on the full result list — ideal for catching managed-ruleset drift.
 
+### 🔁 Fix Verification (`--retest`)
+- After deploying virtual patches, replay **only the findings** from a previous JSON report instead of the whole scan: `waf-checker check <url> [same options] --retest previous.json`.
+- Reports `Closed: N/M`, what is still open, and inconclusive results. Findings that the current options no longer plan (different categories, methods or payload options) are listed as *not retested*.
+- Retests what `--patch` generates rules for: unblocked 200 responses, User-Agent / IP-header allow-list bypasses and open redirects. Add `--retest-include-misses` for unblocked 404/5xx results.
+- Combine with `--fail-on-bypass` to keep CI red until every finding is closed.
+
 ---
 
 ## Project Structure
