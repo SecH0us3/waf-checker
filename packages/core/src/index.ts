@@ -13,4 +13,5 @@ export * from './virtual-patch';
 export * from './payloads-data/legit-user-agents';
 export * from './payloads-data/trusted-ip-headers';
 export * from './baseline';
+export * from './origin-discovery';
 export * from './utils/concurrency';

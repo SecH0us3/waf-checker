@@ -1,5 +1,6 @@
 import { parsePaddingFlags } from './request-flags';
 import { parseOnlyTests } from './only-tests';
+import { handleOriginDiscover, normalizeDiscoveryDomain } from './handlers/origin-discover';
 import { handleApiCheckFiltered, handleApiCheckWithEnvelope } from './handlers/check';
 import { handleWAFDetection } from './handlers/waf-detect';
 import { handleHTTPManipulation } from './handlers/http-manip';
@@ -104,6 +105,19 @@ export default {
 			const url = urlObj.searchParams.get('url');
 			if (url && !isValidTargetUrl(url)) return new Response(JSON.stringify({ error: 'Invalid URL or restricted IP' }), { status: 400 });
 			return await handleWAFDetection(request);
+		}
+		if (urlObj.pathname === '/api/origin-discover') {
+			const raw = urlObj.searchParams.get('domain');
+			if (!raw) return new Response(JSON.stringify({ error: 'Missing domain parameter' }), { status: 400 });
+			const domain = normalizeDiscoveryDomain(raw);
+			if (!domain) return new Response(JSON.stringify({ error: 'Invalid domain or restricted target' }), { status: 400 });
+			if (isSelfScan(domain)) {
+				return new Response(JSON.stringify({ error: 'self-scan refused', code: 'SELF_SCAN_REFUSED' }), {
+					status: 422,
+					headers: { 'content-type': 'application/json; charset=UTF-8' },
+				});
+			}
+			return await handleOriginDiscover(request, env, domain);
 		}
 		if (urlObj.pathname === '/api/open-redirect') {
 			const url = urlObj.searchParams.get('url');

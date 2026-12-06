@@ -25,6 +25,10 @@ import {
 	isValidCanaryHost,
 	DEFAULT_OPEN_REDIRECT_CANARY,
 	isBaselineInconclusive,
+	discoverOrigins,
+	DiscoveryDeps,
+	DiscoveryReport,
+	ProbeResponse,
 	AuditResultItem,
 	selectRetestTargets,
 	retestKeys,
@@ -35,7 +39,6 @@ import {
 } from '@waf-checker/core';
 import { writeReport, deduceFormat, ReportFormat, toBatchSummaries } from './report';
 import { Resolver } from 'node:dns/promises';
-import { discoverOrigins, DiscoveryDeps, DiscoveryReport, ProbeResponse } from './origin-discovery';
 
 let useColor = true;
 

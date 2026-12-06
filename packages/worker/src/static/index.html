@@ -451,6 +451,11 @@
 						Host header and TLS stay correct) but resolve it to this IP, to test whether the
 						origin is exposed and reachable past the WAF. Public IPs only.
 					</small>
+					<button type="button" id="findOriginBtn" class="btn btn-outline-secondary btn-sm mt-2" onclick="findOriginIps()"
+						title="Looks for IPs that serve this domain directly: Certificate Transparency, common origin host names, MX and SPF records">
+						🔎 Find origin IPs
+					</button>
+					<div id="originDiscoveryResults" class="mt-2" aria-live="polite"></div>
 				</div>
 
 				<!-- Custom Headers -->
@@ -843,6 +848,7 @@
 
 	<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 	<script src="retest.js"></script>
+	<script src="origin-discovery.js"></script>
 	<script src="main.js"></script>
 </body>
 
