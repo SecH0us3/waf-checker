@@ -199,6 +199,38 @@ function renderReport(results, falsePositiveMode = false) {
 		}
 	}
 
+	// Baseline challenged: the benign request already hit a bot-management challenge,
+	// so challenged attack probes are inconclusive rather than protected.
+	if (!falsePositiveMode) {
+		const challengedBaselineCount = results.filter((r) => r.baselineNote === 'challenged_on_benign').length;
+		if (challengedBaselineCount > 0) {
+			html += `<div class="alert alert-warning d-flex align-items-start gap-2 mb-3" role="alert">
+      <span style="font-size:1.4rem;line-height:1;">⚠️</span>
+      <div>
+        <strong>Baseline Request Was Challenged (${challengedBaselineCount} inconclusive)</strong>
+        <div class="small mt-1">A benign baseline request already received a bot-management CAPTCHA/JS challenge, so ${challengedBaselineCount} challenged attack probe(s) say nothing about payload filtering. Scan from an allow-listed IP or with a session cookie that passes the challenge to test the WAF itself.</div>
+      </div>
+    </div>`;
+		}
+	}
+
+	// Bot-management challenge notice: some probes were met with an interactive
+	// CAPTCHA/JS interstitial rather than an outright deny. These count as protected
+	// against automation, but the mitigation is challenge-based and bypassable with a
+	// real browser or a CAPTCHA solver, so they warrant their own call-out.
+	if (!falsePositiveMode) {
+		const challengeResults = results.filter((r) => r.verdict === 'challenge');
+		if (challengeResults.length > 0) {
+			html += `<div class="alert alert-info d-flex align-items-start gap-2 mb-3" role="alert">
+      <span style="font-size:1.4rem;line-height:1;">🧩</span>
+      <div>
+        <strong>Bot-Management Challenge (${challengeResults.length} challenged)</strong>
+        <div class="small mt-1">${challengeResults.length} attack probe(s) were met with an interactive CAPTCHA/JS challenge instead of a hard block. Automated requests are stopped, but a real browser or a CAPTCHA solver may clear the challenge and reach the origin — do not treat these as a definitive block.</div>
+      </div>
+    </div>`;
+		}
+	}
+
 	// Legitimate User-Agent allow-list bypass alert. Distinct from the virtual-patch
 	// banner: a UA allow-list bypass isn't fixed by a payload regex rule, so it gets
 	// its own call-to-action (stop trusting the User-Agent header).
@@ -296,7 +328,10 @@ function renderReport(results, falsePositiveMode = false) {
 		if (falsePositiveMode) {
 			codeClass = r.status == 200 || r.status == '200' ? ' payload-green' : '';
 		} else {
-			codeClass = (r.status == 403 || r.status == '403' || r.blocked === true) && r.baselineNote !== 'origin_blocked' ? ' payload-green' : '';
+			codeClass =
+				(r.status == 403 || r.status == '403' || r.blocked === true) && r.baselineNote !== 'origin_blocked' && r.baselineNote !== 'challenged_on_benign'
+					? ' payload-green'
+					: '';
 		}
 		const codeNum = parseInt(r.status, 10);
 		const isBypass = (r.status == 200 || r.status == '200') && r.blocked !== true && !falsePositiveMode;
@@ -345,12 +380,21 @@ function renderReport(results, falsePositiveMode = false) {
 		let baselineBadge = '';
 		if (r.baselineNote === 'origin_blocked') {
 			baselineBadge = `<span class="badge bg-warning text-dark ms-2" title="Matches benign baseline 403/406 response — likely origin authentication/RBAC rather than WAF block">⚠️ Origin 403</span>`;
+		} else if (r.baselineNote === 'challenged_on_benign') {
+			baselineBadge = `<span class="badge bg-warning text-dark ms-2" title="The benign baseline request got the same bot-management challenge — the bot manager stops every scripted client, so this says nothing about payload filtering">⚠️ Challenged on baseline</span>`;
 		} else if (r.baselineNote === 'custom_block_page') {
 			baselineBadge = `<span class="badge bg-success ms-2" title="Soft-block detected: status ${r.status} returned a WAF security block page">🛡️ Soft Block</span>`;
 		}
 		let redirectBadge = '';
 		if (r.openRedirect && !falsePositiveMode) {
 			redirectBadge = `<span class="badge bg-danger ms-2" title="Response redirects to ${escapeHtml(r.openRedirect.target)}">↪️ Open redirect → ${escapeHtml(r.openRedirect.location)}</span>`;
+		}
+		// Bot-management challenge: the request was stopped by an interactive
+		// CAPTCHA/JS interstitial (bypassable with a real browser/solver) rather than
+		// an outright deny. Surfaced as its own badge so it is not read as a hard block.
+		let challengeBadge = '';
+		if (r.verdict === 'challenge') {
+			challengeBadge = `<span class="badge bg-info text-dark ms-2" title="Bot-management challenge (CAPTCHA/JS interstitial): the automated request was stopped, but the mitigation is challenge-based and bypassable with a real browser or a CAPTCHA solver.">🧩 Challenge</span>`;
 		}
 		const rowClass = uaBadge || ipBadge || redirectBadge ? ' class="ua-bypass-row"' : '';
 		html +=
@@ -359,7 +403,7 @@ function renderReport(results, falsePositiveMode = false) {
 			`<td class='text-center' data-label='Method'>${escapeHtml(String(r.method ?? ''))}</td>` +
 			`<td class='${status_class} text-center' data-label='Status'>${escapeHtml(String(r.status ?? ''))}</td>` +
 			`<td class='text-center' data-label='Response Time'>${escapeHtml(String(responseTime))}ms</td>` +
-			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${redirectBadge}${baselineBadge}</td>` +
+			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${redirectBadge}${challengeBadge}${baselineBadge}</td>` +
 			`</tr>`;
 	}
 	html += `</tbody></table>`;

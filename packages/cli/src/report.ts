@@ -20,8 +20,8 @@ export interface CheckResult {
 	bypassTechnique?: string;
 	originalPayload?: string;
 	blocked?: boolean;
-	verdict?: 'blocked' | 'passed' | 'exposed';
-	baselineNote?: 'origin_blocked' | 'custom_block_page';
+	verdict?: 'blocked' | 'challenge' | 'passed' | 'exposed';
+	baselineNote?: 'origin_blocked' | 'custom_block_page' | 'challenged_on_benign';
 	userAgentBypass?: any;
 	ipHeaderBypass?: any;
 }

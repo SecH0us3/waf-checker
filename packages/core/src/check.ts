@@ -17,6 +17,7 @@ import { LegitUserAgent, resolveLegitUserAgents } from './payloads-data/legit-us
 import { TrustedIpHeader, resolveTrustedIpHeaders } from './payloads-data/trusted-ip-headers';
 import {
 	BaselineProfile,
+	BaselineNote,
 	computeBodySignature,
 	areBodiesStructurallySimilar,
 	isSoftBlockBody,
@@ -549,10 +550,112 @@ export function isPlausibleArtifactContent(bodyText: string, probedPayload?: str
 	return !isHtml || isHtmlTarget;
 }
 
+/** Outcome of {@link detectBotChallenge}: whether the response is an interactive
+ * bot-management / CAPTCHA challenge rather than a hard block or a clean pass. */
+export interface BotChallengeInfo {
+	/** True when the response is an interstitial challenge the client must solve. */
+	isChallenge: boolean;
+	/** Bot-management / CAPTCHA provider, when identifiable (e.g. 'DataDome', 'Cloudflare Turnstile'). */
+	vendor?: string;
+	/** Challenge mechanism: 'captcha' (visible puzzle) or 'js' (transparent JS/cookie challenge). */
+	mechanism?: 'captcha' | 'js';
+}
+
+const NOT_A_CHALLENGE: BotChallengeInfo = { isChallenge: false };
+
+/** Statuses bot managers answer a challenge with (DataDome/PerimeterX 403, Kasada 429, Cloudflare 403/503). */
+function isChallengeStatus(status: number | string): boolean {
+	const n = typeof status === 'number' ? status : parseInt(String(status), 10);
+	return n === 403 || n === 429 || n === 503;
+}
+
+/**
+ * Detects an interactive bot-management / CAPTCHA *challenge* response — distinct
+ * from a hard 403 block and from a clean pass. The automated request was stopped by
+ * an interstitial (JS compute or a visible CAPTCHA), so it counts as protected, but
+ * the mitigation is bypassable with a real browser / solver.
+ *
+ * Only signals that appear on the challenge itself count. Bot managers also set
+ * their cookies (`datadome=`, `_px*`, `_vcrcs`), headers (`x-datadome`, `x-kpsdk-*`)
+ * and sensor scripts (`js.datadome.co`, `client.perimeterx.net`, Cloudflare's
+ * `/cdn-cgi/challenge-platform/scripts/jsd/`) on ordinary responses that reached the
+ * origin, so those identify the vendor (see WAF_SIGNATURES) but never the verdict:
+ * treating them as a challenge would hide a real bypass behind a "protected" result.
+ * Vendor interstitials additionally require a challenge status (403/429/503).
+ */
+export function detectBotChallenge(status: number | string, bodyText: string = '', headers?: Headers): BotChallengeInfo {
+	// 1. Explicit mitigation headers: set only when the edge served a challenge.
+	if (headers) {
+		if ((headers.get('cf-mitigated') || '').toLowerCase() === 'challenge') {
+			return { isChallenge: true, vendor: 'Cloudflare', mechanism: 'js' };
+		}
+		if ((headers.get('x-vercel-mitigated') || '').toLowerCase() === 'challenge') {
+			return { isChallenge: true, vendor: 'Vercel', mechanism: 'js' };
+		}
+	}
+
+	if (!bodyText) return NOT_A_CHALLENGE;
+	const lower = bodyText.toLowerCase();
+
+	// 2. Vendor interstitial pages. Each marker exists only on the challenge page,
+	// and the status must be one the vendor challenges with.
+	if (isChallengeStatus(status)) {
+		// Cloudflare managed/JS challenge config object (absent from normal pages).
+		if (lower.includes('_cf_chl_opt')) {
+			return { isChallenge: true, vendor: 'Cloudflare', mechanism: 'js' };
+		}
+		if (lower.includes('vercel security checkpoint')) {
+			return { isChallenge: true, vendor: 'Vercel', mechanism: 'js' };
+		}
+		// DataDome serves its CAPTCHA from captcha-delivery.com (the sensor on normal
+		// pages loads from js.datadome.co instead).
+		if (/\b(?:geo|ct)\.captcha-delivery\.com\b/.test(lower)) {
+			return { isChallenge: true, vendor: 'DataDome', mechanism: 'captcha' };
+		}
+		// PerimeterX block page: the #px-captcha mount point or its captcha CDN.
+		if (/id=["']?px-captcha\b/.test(lower) || /\bcaptcha\.px-cdn\.net\b/.test(lower)) {
+			return { isChallenge: true, vendor: 'HUMAN (PerimeterX)', mechanism: 'captcha' };
+		}
+		// Kasada answers with 429 plus its x-kpsdk-* headers or KPSDK bootstrap.
+		const n = typeof status === 'number' ? status : parseInt(String(status), 10);
+		if (n === 429 && (headers?.get('x-kpsdk-ct') || headers?.get('x-kpsdk-r') || lower.includes('kpsdk'))) {
+			return { isChallenge: true, vendor: 'Kasada', mechanism: 'js' };
+		}
+	}
+
+	// 3. Visible CAPTCHA widgets, on any status (long-standing behaviour: a body that
+	// asks for a CAPTCHA did not serve the probed resource). Widgets on ordinary
+	// pages such as login forms show up in the baseline too, which evaluateWAFVerdict
+	// treats as inconclusive. Each URL regex runs only after a cheap substring hit.
+	if (
+		lower.includes('cf-turnstile') ||
+		(lower.includes('challenges.cloudflare.com/turnstile/') && /https?:\/\/challenges\.cloudflare\.com\/turnstile\//.test(lower))
+	) {
+		return { isChallenge: true, vendor: 'Cloudflare Turnstile', mechanism: 'captcha' };
+	}
+	if (lower.includes('g-recaptcha') || (lower.includes('google.com/recaptcha/') && /https?:\/\/(?:www\.)?google\.com\/recaptcha\//.test(lower))) {
+		return { isChallenge: true, vendor: 'reCAPTCHA', mechanism: 'captcha' };
+	}
+	if (lower.includes('h-captcha') || (lower.includes('hcaptcha') && /https?:\/\/(?:www\.)?hcaptcha\.com\//.test(lower))) {
+		return { isChallenge: true, vendor: 'hCaptcha', mechanism: 'captcha' };
+	}
+	if (lower.includes('arkoselabs') && /https?:\/\/[a-z0-9-]+\.arkoselabs\.com\//.test(lower)) {
+		return { isChallenge: true, vendor: 'Arkose Labs', mechanism: 'captcha' };
+	}
+	if (lower.includes('frc-captcha')) {
+		return { isChallenge: true, vendor: 'Friendly Captcha', mechanism: 'captcha' };
+	}
+
+	return NOT_A_CHALLENGE;
+}
+
 /**
  * Evaluates whether a request response represents a WAF block and derives
  * a coarse verdict:
  * - 'blocked': WAF stopped the request before reaching origin.
+ * - 'challenge': WAF/bot-manager served an interactive challenge (CAPTCHA/JS) the
+ *   automated client cannot solve — the request was stopped, but via a bypassable
+ *   challenge rather than an outright deny.
  * - 'exposed': not blocked AND origin returned resource matching the probed artifact.
  * - 'passed': not blocked, but origin did not serve resource (404, 5xx, empty 2xx, or SPA HTML shell).
  */
@@ -563,7 +666,16 @@ export function evaluateWAFVerdict(
 	headers?: Headers,
 	probedPayload?: string,
 	baseline?: BaselineProfile,
-): { blocked: boolean; verdict: 'blocked' | 'passed' | 'exposed'; baselineNote?: 'origin_blocked' | 'custom_block_page' } {
+): { blocked: boolean; verdict: 'blocked' | 'challenge' | 'passed' | 'exposed'; baselineNote?: BaselineNote } {
+	// A bot-management / CAPTCHA challenge is its own verdict. If the benign baseline
+	// request was challenged too, the challenge says nothing about the payload (the
+	// bot manager stops every scripted client), so the result is inconclusive.
+	if (detectBotChallenge(status, bodyText, headers).isChallenge) {
+		if (baseline?.challengedOnBenign) {
+			return { blocked: false, verdict: 'passed', baselineNote: 'challenged_on_benign' };
+		}
+		return { blocked: true, verdict: 'challenge' };
+	}
 	let isBlocked = false;
 	let hasExplicitWafSignal = false;
 
@@ -616,23 +728,7 @@ export function evaluateWAFVerdict(
 
 	// Response-level body markers check
 	if (bodyText) {
-		// Captcha challenges in this response's body
 		if (
-			// Each URL regex runs only if the body contains a literal that any match
-			// must include: a plain substring search rejects the common case far
-			// faster than a regex that has to try every 'http' position. These scan
-			// response bodies for captcha markers; they do not validate URLs.
-			bodyText.includes('cf-turnstile') ||
-			(bodyText.includes('challenges.cloudflare.com/turnstile/') &&
-				/https?:\/\/challenges\.cloudflare\.com\/turnstile\//.test(bodyText)) ||
-			(bodyText.includes('google.com/recaptcha/') && /https?:\/\/(?:www\.)?google\.com\/recaptcha\//.test(bodyText)) ||
-			bodyText.includes('g-recaptcha') ||
-			(bodyText.includes('hcaptcha') && /https?:\/\/(?:www\.)?hcaptcha\.com\//.test(bodyText)) ||
-			bodyText.includes('h-captcha')
-		) {
-			isBlocked = true;
-			hasExplicitWafSignal = true;
-		} else if (
 			// Imperva / Incapsula block markers anchored to vendor context or fuller block page phrasing.
 			// Both alternatives need 'incident id', so test it first: a body without
 			// it is rejected in one pass instead of three.
@@ -781,6 +877,7 @@ export async function captureBaseline(
 	// Passing a synthetic isOriginBlocked=true baseline to evaluateWAFVerdict lets us
 	// inspect whether `hasExplicitWafSignal` kept `blocked: true` on a 403/406 response.
 	const rawVerdict = evaluateWAFVerdict(status, bodyText, detection, res?.response?.headers, benignToken);
+	const challengedOnBenign = rawVerdict.verdict === 'challenge';
 	const originProbeVerdict = is403Or406
 		? evaluateWAFVerdict(status, bodyText, detection, res?.response?.headers, benignToken, {
 				status,
@@ -813,6 +910,7 @@ export async function captureBaseline(
 		bodySignature,
 		wafBlockedOnBenign,
 		isOriginBlocked,
+		challengedOnBenign,
 	};
 }
 
