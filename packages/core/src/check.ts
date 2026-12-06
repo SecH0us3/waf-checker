@@ -14,6 +14,7 @@ import { findCanaryRedirect } from './utils/redirect';
 import { substitutePayload, processCustomHeaders, randomUppercase, seededRandom, redactHeaders, redactUrl } from './utils/payload-utils';
 import { AuditResultItem, CheckResultEnvelope, UserAgentBypassInfo, IpHeaderBypassInfo } from './reports/types';
 import { scanTestKey } from './reports/diff';
+import { annotateSeverity } from './reports/severity';
 import { LegitUserAgent, resolveLegitUserAgents } from './payloads-data/legit-user-agents';
 import { TrustedIpHeader, resolveTrustedIpHeaders } from './payloads-data/trusted-ip-headers';
 import {
@@ -1621,6 +1622,8 @@ export async function handleApiCheckWithEnvelope(
 		},
 		(task) => task(),
 	);
+
+	annotateSeverity(results);
 
 	return {
 		results,

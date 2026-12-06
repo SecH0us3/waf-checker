@@ -229,6 +229,27 @@ describe('Report Module', () => {
 			expect(fs.writeFileSync).toHaveBeenCalledWith('report.md', expect.stringContaining('Bypassed Payloads'), 'utf8');
 		});
 
+		it('should put a Fix First table in Markdown check reports, escaping payloads', () => {
+			vi.mocked(fs.writeFileSync).mockClear();
+			writeReport('report.md', 'markdown', 'check', 'https://example.com', [
+				{ status: 200, method: 'GET', payload: "' OR 1=1 | x", responseTime: 5, category: 'SQL Injection', blocked: false, verdict: 'exposed' },
+				{ status: 403, method: 'GET', payload: 'blocked', responseTime: 5, category: 'XSS', blocked: true, verdict: 'blocked' },
+			]);
+			const md = vi.mocked(fs.writeFileSync).mock.calls[0][1] as string;
+			expect(md).toContain('### 🎯 Fix First');
+			expect(md).toMatch(/\| 1 \| 🔴 \*\*high\*\* \(8\.5\) \| SQL Injection \| exposed \|/);
+			expect(md).toContain("<code>' OR 1=1 &#124; x</code>");
+			expect(md.indexOf('Fix First')).toBeLessThan(md.indexOf('Attack Category Breakdown'));
+		});
+
+		it('should leave out Fix First when nothing got through', () => {
+			vi.mocked(fs.writeFileSync).mockClear();
+			writeReport('report.md', 'markdown', 'check', 'https://example.com', [
+				{ status: 403, method: 'GET', payload: 'blocked', responseTime: 5, category: 'XSS', blocked: true, verdict: 'blocked' },
+			]);
+			expect(vi.mocked(fs.writeFileSync).mock.calls[0][1]).not.toContain('Fix First');
+		});
+
 		it('should write Markdown check reports when no bypasses detected and score is 100%', () => {
 			vi.mocked(fs.writeFileSync).mockClear();
 			const secureResults = [

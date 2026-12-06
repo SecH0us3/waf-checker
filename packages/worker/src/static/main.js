@@ -28,6 +28,38 @@ function challengeFileFor(target) {
 	}
 }
 
+// Finding severity (set by the core on each result, see scoreFinding).
+const SEVERITY_STYLE = {
+	critical: 'background:#6f42c1;color:#fff',
+	high: 'background:#dc3545;color:#fff',
+	medium: 'background:#fd7e14;color:#fff',
+	low: 'background:#ffc107;color:#212529',
+};
+const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
+
+function severityBadge(severity, score) {
+	if (!SEVERITY_STYLE[severity]) return '';
+	const title = score !== undefined ? ` title="Severity score ${Number(score).toFixed(1)} / 10"` : '';
+	return `<span class="badge ms-2" style="${SEVERITY_STYLE[severity]}"${title}>${severity.toUpperCase()}</span>`;
+}
+
+/** Findings grouped by category, most severe first (the core's prioritizeFindings also splits each category by finding kind). */
+function fixFirstGroups(results, limit = 5) {
+	const groups = new Map();
+	for (const r of results) {
+		if (!r.severity || r.severityScore === undefined) continue;
+		const g = groups.get(r.category) || { category: r.category, severity: r.severity, score: r.severityScore, count: 0, example: r.payload };
+		g.count++;
+		if (r.severityScore > g.score) {
+			g.score = r.severityScore;
+			g.severity = r.severity;
+			g.example = r.payload;
+		}
+		groups.set(r.category, g);
+	}
+	return [...groups.values()].sort((a, b) => b.score - a.score || b.count - a.count || a.category.localeCompare(b.category)).slice(0, limit);
+}
+
 function escapeHtml(str) {
 	const div = document.createElement('div');
 	div.textContent = str;
@@ -210,6 +242,29 @@ function renderReport(results, falsePositiveMode = false) {
         <strong>Baseline Request Was Challenged (${challengedBaselineCount} inconclusive)</strong>
         <div class="small mt-1">A benign baseline request already received a bot-management CAPTCHA/JS challenge, so ${challengedBaselineCount} challenged attack probe(s) say nothing about payload filtering. Scan from an allow-listed IP or with a session cookie that passes the challenge to test the WAF itself.</div>
       </div>
+    </div>`;
+		}
+	}
+
+	// Fix-first panel: the few categories to work on first, by severity.
+	if (!falsePositiveMode) {
+		const groups = fixFirstGroups(results);
+		if (groups.length > 0) {
+			const counts = { critical: 0, high: 0, medium: 0, low: 0 };
+			for (const r of results) if (counts[r.severity] !== undefined) counts[r.severity]++;
+			const countLine = Object.entries(counts)
+				.filter(([, n]) => n > 0)
+				.map(([sev, n]) => `${severityBadge(sev).replace(' ms-2', ' me-1')}${n}`)
+				.join('<span class="mx-2"></span>');
+			const rows = groups
+				.map(
+					(g, i) =>
+						`<li class="mb-1">${i + 1}.${severityBadge(g.severity, g.score)} <strong>${escapeHtml(g.category)}</strong> — ${g.count} finding(s) <span class="text-muted small">e.g. <code>${escapeHtml(String(g.example).slice(0, 70))}</code></span></li>`,
+				)
+				.join('');
+			html += `<div class="alert alert-light border mb-3" role="region" aria-label="Fix first">
+      <div class="d-flex flex-wrap align-items-center gap-2 mb-2"><strong>🎯 Fix First</strong><span class="small">${countLine}</span></div>
+      <ol class="list-unstyled small mb-0">${rows}</ol>
     </div>`;
 		}
 	}
@@ -403,7 +458,7 @@ function renderReport(results, falsePositiveMode = false) {
 			`<td class='text-center' data-label='Method'>${escapeHtml(String(r.method ?? ''))}</td>` +
 			`<td class='${status_class} text-center' data-label='Status'>${escapeHtml(String(r.status ?? ''))}</td>` +
 			`<td class='text-center' data-label='Response Time'>${escapeHtml(String(responseTime))}ms</td>` +
-			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${redirectBadge}${challengeBadge}${baselineBadge}</td>` +
+			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${redirectBadge}${challengeBadge}${baselineBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
 			`</tr>`;
 	}
 	html += `</tbody></table>`;

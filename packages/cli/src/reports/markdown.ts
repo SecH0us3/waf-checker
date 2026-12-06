@@ -1,5 +1,17 @@
 import { CheckResult, BatchResult } from '../report';
-import { ReverseEngineeringReport, VirtualPatchReport, isBaselineInconclusive } from '@waf-checker/core';
+import { ReverseEngineeringReport, VirtualPatchReport, isBaselineInconclusive, prioritizeFindings, AuditResultItem } from '@waf-checker/core';
+
+const SEVERITY_EMOJI: Record<string, string> = { critical: '🟣', high: '🔴', medium: '🟠', low: '🟡' };
+
+function mdCell(text: string): string {
+	return text
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/\|/g, '&#124;')
+		.replace(/`/g, '&#96;')
+		.replace(/\r?\n/g, ' ');
+}
 
 export function generateMarkdownReport(
 	results: CheckResult[],
@@ -92,11 +104,26 @@ export function generateMarkdownReport(
 		`| ⚠️ **WAF Misses (Unprotected 404)** | \`${misses}\` | \`${total > 0 ? Math.round((misses / total) * 100) : 0}%\` |`,
 		`| ❓ **Errors / Other** | \`${errors + other}\` | \`${total > 0 ? Math.round(((errors + other) / total) * 100) : 0}%\` |`,
 		``,
+	];
+
+	const priorities = prioritizeFindings(results as AuditResultItem[]);
+	if (priorities.length > 0) {
+		lines.push(`### 🎯 Fix First`, ``, `| # | Severity | Category | Finding | Count | Example | What to do |`, `| :--- | :--- | :--- | :--- | :--- | :--- | :--- |`);
+		priorities.forEach((p, i) => {
+			const example = p.examples[0] ? `<code>${mdCell(p.examples[0].slice(0, 80))}</code>` : '';
+			lines.push(
+				`| ${i + 1} | ${SEVERITY_EMOJI[p.severity] ?? ''} **${p.severity}** (${p.score.toFixed(1)}) | ${mdCell(p.category)} | ${p.kind} | \`${p.count}\` | ${example} | ${mdCell(p.action)} |`,
+			);
+		});
+		lines.push(``);
+	}
+
+	lines.push(
 		`### 📊 Attack Category Breakdown`,
 		``,
 		`| Attack Category | Total | Blocked | Bypasses (200) | Misses (404) | Protection Rate |`,
 		`| :--- | :--- | :--- | :--- | :--- | :--- |`,
-	];
+	);
 
 	for (const [cat, data] of categoryMap.entries()) {
 		const rate = data.total > 0 ? Math.round((data.blocked / data.total) * 100) : 100;

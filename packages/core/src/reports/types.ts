@@ -1,4 +1,6 @@
 import { BaselineProfile, BaselineNote, isBaselineInconclusive } from '../baseline';
+import type { FindingSeverity } from './severity';
+import { countBySeverity } from './severity';
 
 export interface AuditResultItem {
 	category: string;
@@ -37,6 +39,10 @@ export interface AuditResultItem {
 	 * e.g. the Open Redirect path probe `/%2fevil.com` answered with `Location: //evil.com`.
 	 */
 	openRedirect?: { location: string; target: string; via: 'location' | 'refresh' };
+	/** Set on findings only (see scoreFinding): how urgent this result is to fix. */
+	severity?: FindingSeverity;
+	/** 0-10 score behind `severity` (GitHub code-scanning scale). */
+	severityScore?: number;
 }
 
 /** A single legitimate identity that turned a blocked request into a non-blocked one. */
@@ -111,6 +117,8 @@ export interface AuditReportStats {
 	targetUrl?: string;
 	timestamp?: string;
 	reverseEngineering?: ReverseEngineeringReport;
+	/** Findings per severity (see scoreFinding). */
+	findingsBySeverity?: Record<FindingSeverity, number>;
 }
 
 export function calculateAuditStats(results: AuditResultItem[], targetUrl?: string): AuditReportStats {
@@ -159,5 +167,6 @@ export function calculateAuditStats(results: AuditResultItem[], targetUrl?: stri
 		detectedWAF,
 		targetUrl,
 		timestamp: new Date().toISOString(),
+		findingsBySeverity: countBySeverity(results),
 	};
 }
