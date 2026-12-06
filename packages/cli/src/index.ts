@@ -27,6 +27,8 @@ import {
 	isBaselineInconclusive,
 } from '@waf-checker/core';
 import { writeReport, deduceFormat, ReportFormat, toBatchSummaries } from './report';
+import { Resolver } from 'node:dns/promises';
+import { discoverOrigins, DiscoveryDeps, DiscoveryReport, ProbeResponse } from './origin-discovery';
 
 let useColor = true;
 
@@ -354,6 +356,143 @@ program
 			if (report.vulnerable && options.failOnFinding) process.exit(1);
 		} catch (err: any) {
 			console.error(`Error: Open redirect test failed: ${err.message}`);
+			process.exit(1);
+		}
+	});
+
+/** Network access for origin discovery: system DNS, crt.sh, and direct-to-IP requests. */
+function originDiscoveryDeps(timeoutMs: number): DiscoveryDeps {
+	const resolver = new Resolver({ timeout: Math.min(timeoutMs, 5000), tries: 2 });
+	const BODY_LIMIT = 256 * 1024;
+	return {
+		async ctNames(domain) {
+			const res = await fetch(`https://crt.sh/?q=${encodeURIComponent('%.' + domain)}&output=json`, {
+				signal: AbortSignal.timeout(Math.max(timeoutMs, 30_000)),
+				headers: { Accept: 'application/json' },
+			});
+			if (!res.ok) throw new Error(`crt.sh answered HTTP ${res.status}`);
+			const rows = (await res.json()) as Array<{ name_value?: string; common_name?: string }>;
+			return rows.flatMap((r) => [r.name_value ?? '', r.common_name ?? '']);
+		},
+		async resolveIps(host) {
+			const [v4, v6] = await Promise.all([resolver.resolve4(host).catch(() => []), resolver.resolve6(host).catch(() => [])]);
+			return [...v4, ...v6];
+		},
+		async resolveMx(domain) {
+			return (await resolver.resolveMx(domain)).map((m) => m.exchange);
+		},
+		async resolveTxt(domain) {
+			return (await resolver.resolveTxt(domain)).map((chunks) => chunks.join(''));
+		},
+		async fetchHome(domain, ip): Promise<ProbeResponse | null> {
+			// The origin's certificate rarely matches when reached by IP, so direct
+			// probes skip verification; the reference request through the WAF does not.
+			const f = getFetch(ip ? { originIp: normalizeOriginIp(ip), targetHost: domain, insecure: true } : {});
+			for (const scheme of ['https', 'http'] as const) {
+				try {
+					const res = await f(`${scheme}://${domain}/`, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+					const body = (await res.text()).slice(0, BODY_LIMIT);
+					return { status: res.status, headers: res.headers, body, scheme };
+				} catch {
+					// try the next scheme
+				}
+			}
+			return null;
+		},
+	};
+}
+
+function printOriginReport(report: DiscoveryReport): void {
+	console.log(`\n=== Origin Discovery for ${colors.cyan(report.domain)} ===`);
+	console.log(`Front door IPs: ${report.frontIps.length ? report.frontIps.join(', ') : colors.yellow('none')}`);
+	if (report.referenceStatus !== undefined) console.log(`Reference page through the WAF: HTTP ${report.referenceStatus}`);
+	for (const w of report.warnings) console.log(colors.yellow(`⚠️  ${w}`));
+
+	const origins = report.candidates.filter((c) => c.verdict === 'origin');
+	console.log();
+	if (report.candidates.length === 0) {
+		console.log(colors.green('No candidate IPs outside the WAF/CDN were found.'));
+	} else {
+		for (const c of report.candidates) {
+			const mark =
+				c.verdict === 'origin'
+					? colors.red('ORIGIN    ')
+					: c.verdict === 'responds'
+						? colors.yellow('responds  ')
+						: c.verdict === 'edge'
+							? colors.dim('edge      ')
+							: colors.dim('no answer ');
+			const src = c.sources.slice(0, 3).join(', ') + (c.sources.length > 3 ? ` +${c.sources.length - 3}` : '');
+			console.log(`  [${mark}] ${c.ip.padEnd(39)} ${colors.dim(src)}`);
+			if (c.verdict !== 'unreachable') console.log(colors.dim(`               ${c.reason}`));
+		}
+	}
+	if (report.notProbed > 0) console.log(colors.yellow(`\n  ${report.notProbed} more candidate(s) not probed (raise --max-probes).`));
+	if (report.skipped.length > 0) console.log(colors.dim(`  ${report.skipped.length} IP(s) skipped (front door, CDN edge or non-public).`));
+
+	console.log();
+	if (origins.length > 0) {
+		console.log(colors.red(`⚠️  ${origins.length} IP(s) serve the site directly — the WAF can be bypassed.`));
+		console.log('   Restrict the origin to the WAF/CDN egress ranges (or use an authenticated tunnel), then confirm with:');
+		for (const o of origins) {
+			console.log(colors.cyan(`   waf-checker check 'https://${report.domain}/?q={PAYLOAD}' --origin-ip ${o.ip} -k`));
+		}
+	} else if (report.candidates.length > 0) {
+		console.log(colors.green('✅ No candidate served the same page as the site behind the WAF.'));
+	}
+	console.log();
+}
+
+// Command: origin-discover
+program
+	.command('origin-discover <domain>')
+	.description(
+		'Find IPs that serve the site directly, past the WAF/CDN: collects candidates from Certificate Transparency (crt.sh), common origin host names, MX and SPF records, then compares each one\'s answer for the domain with the page served through the WAF',
+	)
+	.option('--no-ct', 'Skip the Certificate Transparency (crt.sh) lookup')
+	.option('--names <list>', 'Extra host labels or names to try: comma-separated, or a file with one per line')
+	.option('--max-probes <number>', 'Most candidate IPs to probe', '40')
+	.option('--concurrency <number>', 'Parallel DNS lookups and probes', '8')
+	.option('--timeout <ms>', 'Per-request timeout in milliseconds', '8000')
+	.option('--fail-on-finding', 'Exit with exit code 1 if an IP serves the site directly', false)
+	.option('--json', 'Output results in JSON format')
+	.action(async (target: string, options: any) => {
+		try {
+			let domain = String(target).trim();
+			if (/^https?:\/\//i.test(domain)) domain = new URL(domain).hostname;
+			domain = domain.toLowerCase().replace(/\.$/, '');
+			if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(domain) || !isValidTargetUrl(`https://${domain}/`)) {
+				console.error(colors.red(`Error: "${target}" is not a public domain name.`));
+				process.exit(1);
+			}
+			const num = (v: any, name: string) => {
+				const n = Number(v);
+				if (!Number.isInteger(n) || n < 1) {
+					console.error(colors.red(`Error: ${name} must be a positive integer (received: ${v}).`));
+					process.exit(1);
+				}
+				return n;
+			};
+			let extraNames: string[] = [];
+			if (options.names) {
+				const raw = fs.existsSync(options.names) ? fs.readFileSync(options.names, 'utf8') : String(options.names);
+				extraNames = raw.split(/[\s,]+/).filter(Boolean);
+			}
+
+			const report = await discoverOrigins(domain, originDiscoveryDeps(num(options.timeout, '--timeout')), {
+				useCt: options.ct !== false,
+				extraNames,
+				maxProbes: num(options.maxProbes, '--max-probes'),
+				concurrency: num(options.concurrency, '--concurrency'),
+				log: options.json ? undefined : (m) => console.error(colors.dim(m)),
+			});
+
+			if (options.json) console.log(JSON.stringify(report, null, 2));
+			else printOriginReport(report);
+
+			if (options.failOnFinding && report.candidates.some((c) => c.verdict === 'origin')) process.exit(1);
+		} catch (err: any) {
+			console.error(`Error: Origin discovery failed: ${err.message}`);
 			process.exit(1);
 		}
 	});
