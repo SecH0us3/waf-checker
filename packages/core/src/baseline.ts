@@ -26,6 +26,24 @@ export interface BaselineProfile {
 	 * indicating the origin application itself rejects unauthenticated/all requests.
 	 */
 	isOriginBlocked: boolean;
+	/**
+	 * True if the benign request was itself met with a bot-management / CAPTCHA
+	 * challenge: challenges on attack payloads are then not evidence of protection.
+	 */
+	challengedOnBenign?: boolean;
+}
+
+/** Explanation when baseline calibration adjusted a verdict. */
+export type BaselineNote = 'origin_blocked' | 'custom_block_page' | 'challenged_on_benign';
+
+/**
+ * True when baseline calibration found the response says nothing about the WAF:
+ * the benign request got the same origin 403/406 ('origin_blocked') or the same
+ * bot-management challenge ('challenged_on_benign'). Such results count as
+ * neither blocked nor bypassed.
+ */
+export function isBaselineInconclusive(r: { baselineNote?: string }): boolean {
+	return r.baselineNote === 'origin_blocked' || r.baselineNote === 'challenged_on_benign';
 }
 
 const MAX_SIGNATURE_SCAN_CHARS = 8192;

@@ -624,9 +624,7 @@ export const WAF_SIGNATURES: WAFSignature[] = [
 	// HUMAN Security (formerly PerimeterX) — bot defender / CAPTCHA
 	{
 		name: 'HUMAN (PerimeterX)',
-		headers: {
-			'x-px': /.*/,
-		},
+		headers: {},
 		statusCodes: [403],
 		cookiePatterns: [/\b_px(?:hd|vid|de|2|3)?=/i],
 		bodyPatterns: [/px-captcha/i, /_pxAppId/i, /captcha\.px-cdn\.net/i, /perimeterx/i, /px\.captcha/i, /Press\s*&\s*Hold/i],
@@ -650,8 +648,8 @@ export const WAF_SIGNATURES: WAFSignature[] = [
 	// Vercel Firewall / Security Checkpoint
 	{
 		name: 'Vercel',
+		// Not x-vercel-id: every Vercel-hosted response carries it, firewall or not.
 		headers: {
-			'x-vercel-id': /.*/,
 			'x-vercel-mitigated': /.*/,
 		},
 		statusCodes: [403, 429],
@@ -664,7 +662,7 @@ export const WAF_SIGNATURES: WAFSignature[] = [
 		name: 'Arkose Labs',
 		headers: {},
 		statusCodes: [403],
-		bodyPatterns: [/arkoselabs/i, /funcaptcha/i, /fc-token/i],
+		bodyPatterns: [/arkoselabs\.com/i, /funcaptcha/i],
 	},
 
 	// Generic detection patterns — require WAF-specific phrases,

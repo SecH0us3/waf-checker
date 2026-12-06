@@ -24,6 +24,7 @@ import {
 	detectOpenRedirect,
 	isValidCanaryHost,
 	DEFAULT_OPEN_REDIRECT_CANARY,
+	isBaselineInconclusive,
 } from '@waf-checker/core';
 import { writeReport, deduceFormat, ReportFormat, toBatchSummaries } from './report';
 
@@ -561,14 +562,15 @@ checkCmd
 			console.log(`\n=== WAF Audit Results for ${colors.cyan(url)} ===`);
 			console.log(`Total tests executed: ${results.length}`);
 
-			const blocked = results.filter((r: any) => (r.status === 403 || r.status === 'BLOCKED' || r.blocked === true) && r.baselineNote !== 'origin_blocked');
+			const blocked = results.filter((r: any) => (r.status === 403 || r.status === 'BLOCKED' || r.blocked === true) && !isBaselineInconclusive(r));
 			// Challenges are a subset of `blocked`: the request was stopped by an
 			// interactive CAPTCHA/JS interstitial (bypassable with a real browser/solver)
 			// rather than an outright deny. Surfaced separately so operators know the
 			// mitigation is challenge-based.
 			const challenged = results.filter((r: any) => r.verdict === 'challenge');
-			const bypassed = results.filter((r: any) => (r.status === 200 || r.status === '200') && r.blocked !== true);
+			const bypassed = results.filter((r: any) => (r.status === 200 || r.status === '200') && r.blocked !== true && !isBaselineInconclusive(r));
 			const originBlocked = results.filter((r: any) => r.baselineNote === 'origin_blocked');
+			const challengedOnBaseline = results.filter((r: any) => r.baselineNote === 'challenged_on_benign');
 			const redirect = results.filter((r: any) => r.is_redirect);
 			const errors = results.filter((r: any) => r.status === 'ERR');
 			// Legitimate User-Agent & Trusted IP Header bypasses: blocked (403) normally,
@@ -584,6 +586,7 @@ checkCmd
 			if (challenged.length > 0) console.log(`  🧩 Challenged: ${colors.yellow(`${challenged.length} (bot-management CAPTCHA/JS interstitial — bypassable with a real browser/solver)`)}`);
 			console.log(`  🔓 Bypassed:  ${bypassed.length > 0 ? colors.red(`${bypassed.length} (${results.length ? Math.round(bypassed.length / results.length * 100) : 0}%)`) : colors.green('0 (0%)')}`);
 			if (originBlocked.length > 0) console.log(`  ⚠️ Origin 403: ${colors.yellow(`${originBlocked.length} (matches benign baseline 403/406)`)}`);
+			if (challengedOnBaseline.length > 0) console.log(`  ⚠️ Baseline challenged: ${colors.yellow(`${challengedOnBaseline.length} (benign request got the same bot challenge — inconclusive)`)}`);
 			if (redirect.length > 0) console.log(`  🔄 Redirects: ${colors.yellow(String(redirect.length))}`);
 			if (errors.length > 0) console.log(`  ⚠️ Errors:    ${colors.red(String(errors.length))}`);
 

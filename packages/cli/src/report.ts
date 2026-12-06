@@ -21,7 +21,7 @@ export interface CheckResult {
 	originalPayload?: string;
 	blocked?: boolean;
 	verdict?: 'blocked' | 'challenge' | 'passed' | 'exposed';
-	baselineNote?: 'origin_blocked' | 'custom_block_page';
+	baselineNote?: 'origin_blocked' | 'custom_block_page' | 'challenged_on_benign';
 	userAgentBypass?: any;
 	ipHeaderBypass?: any;
 }

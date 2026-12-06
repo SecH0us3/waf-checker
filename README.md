@@ -62,7 +62,8 @@ SQL Injection, XSS, Command Injection, Path Traversal, SSRF, Local File Inclusio
 
 ### 🧩 Bot-Management Challenge Detection
 - Distinguishes an interactive **challenge** (CAPTCHA / JS interstitial) from an outright block: a challenge stops the automated request and counts toward protection, but the mitigation is challenge-based and bypassable with a real browser or a CAPTCHA solver, so it is surfaced under its own `challenge` verdict (CLI breakdown line, Web UI 🧩 badge, Markdown report row, and a `challenged` field in the report stats).
-- Detects the major bot-management vendors and CAPTCHA providers via response headers, `Set-Cookie` markers, and body fingerprints: **DataDome**, **HUMAN (PerimeterX)**, **Kasada**, **Vercel Firewall**, **Arkose Labs / FunCaptcha**, **Cloudflare Turnstile**, **reCAPTCHA**, **hCaptcha**, and **Friendly Captcha**.
+- Recognises challenges from **Cloudflare**, **Vercel Firewall**, **DataDome**, **HUMAN (PerimeterX)**, **Kasada**, and CAPTCHA widgets (**Turnstile**, **reCAPTCHA**, **hCaptcha**, **Arkose Labs**, **Friendly Captcha**). Only challenge-specific signals set the verdict (`cf-mitigated: challenge`, `x-vercel-mitigated: challenge`, the vendors' interstitial pages on a 403/429/503). Vendor cookies, headers, and sensor scripts that also appear on normal responses identify the vendor but never mark a request as stopped.
+- If the benign baseline request is challenged too, challenged probes are reported as inconclusive (`baselineNote: 'challenged_on_benign'`) instead of protected.
 
 ### Advanced Payloads & Encoding
 - WAF Bypass Payloads — double encoding, unicode, mixed case, comment injection, polyglot payloads.

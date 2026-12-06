@@ -1,5 +1,5 @@
 import { CheckResult, BatchResult } from '../report';
-import { ReverseEngineeringReport, VirtualPatchReport } from '@waf-checker/core';
+import { ReverseEngineeringReport, VirtualPatchReport, isBaselineInconclusive } from '@waf-checker/core';
 
 export function generateMarkdownReport(
 	results: CheckResult[],
@@ -22,9 +22,9 @@ export function generateMarkdownReport(
 		// A bot-management challenge is a subset of blocked (request stopped via a
 		// bypassable CAPTCHA/JS interstitial); track it so CI can surface it.
 		if (r.verdict === 'challenge') challenged++;
-		if ((r.status === 403 || r.status === '403' || r.status === 'BLOCKED' || r.blocked === true) && r.baselineNote !== 'origin_blocked') {
+		if ((r.status === 403 || r.status === '403' || r.status === 'BLOCKED' || r.blocked === true) && !isBaselineInconclusive(r)) {
 			blocked++;
-		} else if ((r.status === 200 || r.status === '200') && r.blocked !== true) {
+		} else if ((r.status === 200 || r.status === '200') && r.blocked !== true && !isBaselineInconclusive(r)) {
 			bypassed++;
 		} else if (r.status === 404 || r.status === '404') {
 			misses++;
@@ -44,9 +44,9 @@ export function generateMarkdownReport(
 	for (const r of results) {
 		const entry = categoryMap.get(r.category) || { total: 0, blocked: 0, bypassed: 0, misses: 0, errors: 0 };
 		entry.total++;
-		if ((r.status === 403 || r.status === '403' || r.status === 'BLOCKED' || r.blocked === true) && r.baselineNote !== 'origin_blocked') {
+		if ((r.status === 403 || r.status === '403' || r.status === 'BLOCKED' || r.blocked === true) && !isBaselineInconclusive(r)) {
 			entry.blocked++;
-		} else if ((r.status === 200 || r.status === '200') && r.blocked !== true) {
+		} else if ((r.status === 200 || r.status === '200') && r.blocked !== true && !isBaselineInconclusive(r)) {
 			entry.bypassed++;
 		} else if (r.status === 404 || r.status === '404') {
 			entry.misses++;
@@ -56,7 +56,7 @@ export function generateMarkdownReport(
 		categoryMap.set(r.category, entry);
 	}
 
-	const bypassedItems = results.filter((r) => (r.status === 200 || r.status === '200') && r.blocked !== true);
+	const bypassedItems = results.filter((r) => (r.status === 200 || r.status === '200') && r.blocked !== true && !isBaselineInconclusive(r));
 	const missedItems = results.filter((r) => r.status === 404 || r.status === '404');
 	const uaBypassItems = results.filter((r) => r.userAgentBypass?.bypassed);
 	const ipBypassItems = results.filter((r) => r.ipHeaderBypass?.bypassed);

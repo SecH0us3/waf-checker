@@ -199,6 +199,21 @@ function renderReport(results, falsePositiveMode = false) {
 		}
 	}
 
+	// Baseline challenged: the benign request already hit a bot-management challenge,
+	// so challenged attack probes are inconclusive rather than protected.
+	if (!falsePositiveMode) {
+		const challengedBaselineCount = results.filter((r) => r.baselineNote === 'challenged_on_benign').length;
+		if (challengedBaselineCount > 0) {
+			html += `<div class="alert alert-warning d-flex align-items-start gap-2 mb-3" role="alert">
+      <span style="font-size:1.4rem;line-height:1;">⚠️</span>
+      <div>
+        <strong>Baseline Request Was Challenged (${challengedBaselineCount} inconclusive)</strong>
+        <div class="small mt-1">A benign baseline request already received a bot-management CAPTCHA/JS challenge, so ${challengedBaselineCount} challenged attack probe(s) say nothing about payload filtering. Scan from an allow-listed IP or with a session cookie that passes the challenge to test the WAF itself.</div>
+      </div>
+    </div>`;
+		}
+	}
+
 	// Bot-management challenge notice: some probes were met with an interactive
 	// CAPTCHA/JS interstitial rather than an outright deny. These count as protected
 	// against automation, but the mitigation is challenge-based and bypassable with a
@@ -313,7 +328,10 @@ function renderReport(results, falsePositiveMode = false) {
 		if (falsePositiveMode) {
 			codeClass = r.status == 200 || r.status == '200' ? ' payload-green' : '';
 		} else {
-			codeClass = (r.status == 403 || r.status == '403' || r.blocked === true) && r.baselineNote !== 'origin_blocked' ? ' payload-green' : '';
+			codeClass =
+				(r.status == 403 || r.status == '403' || r.blocked === true) && r.baselineNote !== 'origin_blocked' && r.baselineNote !== 'challenged_on_benign'
+					? ' payload-green'
+					: '';
 		}
 		const codeNum = parseInt(r.status, 10);
 		const isBypass = (r.status == 200 || r.status == '200') && r.blocked !== true && !falsePositiveMode;
@@ -362,6 +380,8 @@ function renderReport(results, falsePositiveMode = false) {
 		let baselineBadge = '';
 		if (r.baselineNote === 'origin_blocked') {
 			baselineBadge = `<span class="badge bg-warning text-dark ms-2" title="Matches benign baseline 403/406 response — likely origin authentication/RBAC rather than WAF block">⚠️ Origin 403</span>`;
+		} else if (r.baselineNote === 'challenged_on_benign') {
+			baselineBadge = `<span class="badge bg-warning text-dark ms-2" title="The benign baseline request got the same bot-management challenge — the bot manager stops every scripted client, so this says nothing about payload filtering">⚠️ Challenged on baseline</span>`;
 		} else if (r.baselineNote === 'custom_block_page') {
 			baselineBadge = `<span class="badge bg-success ms-2" title="Soft-block detected: status ${r.status} returned a WAF security block page">🛡️ Soft Block</span>`;
 		}

@@ -1,4 +1,4 @@
-import { BaselineProfile } from '../baseline';
+import { BaselineProfile, BaselineNote, isBaselineInconclusive } from '../baseline';
 
 export interface AuditResultItem {
 	category: string;
@@ -15,8 +15,8 @@ export interface AuditResultItem {
 	blocked?: boolean;
 	/** Coarse outcome: 'blocked' by WAF, 'challenge' (bot-management CAPTCHA/JS interstitial), 'passed' without leak (404/5xx), or 'exposed' with resource leak */
 	verdict?: 'blocked' | 'challenge' | 'passed' | 'exposed';
-	/** Explanation when baseline calibration adjusted the verdict (e.g. 'origin_blocked' or 'custom_block_page') */
-	baselineNote?: 'origin_blocked' | 'custom_block_page';
+	/** Explanation when baseline calibration adjusted the verdict ('origin_blocked', 'custom_block_page' or 'challenged_on_benign') */
+	baselineNote?: BaselineNote;
 	/** Error category if request failed (e.g. 'timeout', 'network_error') */
 	error?: string | null;
 	/**
@@ -132,7 +132,7 @@ export function calculateAuditStats(results: AuditResultItem[], targetUrl?: stri
 			challenged++;
 		} else if (r.blocked === true) {
 			blocked++;
-		} else if (r.blocked === false && r.baselineNote === 'origin_blocked') {
+		} else if (r.blocked === false && isBaselineInconclusive(r)) {
 			other++;
 		} else if (r.status === 403 || r.status === '403' || r.status === 'BLOCKED') {
 			blocked++;
