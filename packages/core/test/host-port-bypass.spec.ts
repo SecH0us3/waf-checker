@@ -332,10 +332,11 @@ describe('Host:port Rule Bypass Probing in check.ts', () => {
 		const seenHosts: Array<string | undefined> = [];
 		const mockFetch = vi.fn().mockImplementation(async (url: string, options: any) => {
 			seenHosts.push(readHeader(options, 'Host'));
-			if (url.startsWith('http://example.com')) {
+			const parsed = new URL(url);
+			if (parsed.protocol === 'http:' && parsed.hostname === 'example.com') {
 				return { status: 301, headers: new Headers({ Location: 'https://example.com/api' }), text: async () => '' };
 			}
-			if (url === 'https://example.com/api') {
+			if (parsed.origin === 'https://example.com' && parsed.pathname === '/api') {
 				return { status: 302, headers: new Headers({ Location: 'https://www.example.com/api' }), text: async () => '' };
 			}
 			return { status: 200, headers: new Headers(), text: async () => 'ok' };
