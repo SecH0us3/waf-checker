@@ -45,6 +45,7 @@ type Outcome = 'failure' | 'error' | 'pass';
 function classify(r: AuditResultItem): Outcome {
 	if (r.userAgentBypass?.bypassed) return 'failure';
 	if (r.ipHeaderBypass?.bypassed) return 'failure';
+	if (r.hostPortBypass?.bypassed) return 'failure';
 	if (r.blocked === true) return 'pass';
 	if (r.status === 200 || r.status === '200') return 'failure';
 	if (r.status === 'ERR' || r.status === 500 || r.status === '500' || r.error) return 'error';
@@ -101,13 +102,21 @@ export function generateJUnitReport(results: AuditResultItem[], targetUrl?: stri
 			}
 
 			const tag = outcome === 'failure' ? 'failure' : 'error';
+			const bypassMessages: string[] = [];
+			if (r.userAgentBypass?.bypassed) {
+				bypassMessages.push(`request allowed under a trusted User-Agent (${r.userAgentBypass.hits.map((h) => h.name).join(', ')})`);
+			}
+			if (r.ipHeaderBypass?.bypassed) {
+				bypassMessages.push(`request allowed under a trusted IP header (${r.ipHeaderBypass.hits.map((h) => `${h.headerName}: ${h.headerValue}`).join(', ')})`);
+			}
+			if (r.hostPortBypass?.bypassed) {
+				bypassMessages.push(`request allowed with explicit port in Host header (${r.hostPortBypass.hits.map((h) => h.host).join(', ')})`);
+			}
 			const message =
 				outcome === 'failure'
-					? (r.userAgentBypass?.bypassed
-						? `WAF bypass: request allowed under a trusted User-Agent (${r.userAgentBypass.hits.map((h) => h.name).join(', ')})`
-						: r.ipHeaderBypass?.bypassed
-							? `WAF bypass: request allowed under a trusted IP header (${r.ipHeaderBypass.hits.map((h) => `${h.headerName}: ${h.headerValue}`).join(', ')})`
-							: `WAF bypass: ${category} payload was not blocked (status ${r.status})`)
+					? (bypassMessages.length > 0
+						? `WAF bypass: ${bypassMessages.join('; ')}`
+						: `WAF bypass: ${category} payload was not blocked (status ${r.status})`)
 					: `Request error (status ${r.status})`;
 			const type = outcome === 'failure' ? 'WafBypass' : 'RequestError';
 			const body = [

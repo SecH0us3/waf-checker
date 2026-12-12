@@ -29,7 +29,7 @@ function statusCode(r: AuditResultItem): number {
 
 /** Did this result get past the WAF in a way a fix should close? */
 export function isOpenFinding(r: AuditResultItem, options: RetestSelectionOptions = {}): boolean {
-	if (r.userAgentBypass?.bypassed || r.ipHeaderBypass?.bypassed || r.openRedirect) return true;
+	if (r.userAgentBypass?.bypassed || r.ipHeaderBypass?.bypassed || r.hostPortBypass?.bypassed || r.openRedirect) return true;
 	if (r.error || r.blocked === true || isBaselineInconclusive(r)) return false;
 	const s = statusCode(r);
 	if (s === 200) return true;
@@ -106,7 +106,7 @@ export function summarizeRetest(targets: AuditResultItem[], current: AuditResult
 			continue;
 		}
 		const now = classifyScanStatus(c);
-		const bypassedAnyway = Boolean(c.userAgentBypass?.bypassed || c.ipHeaderBypass?.bypassed || c.openRedirect);
+		const bypassedAnyway = Boolean(c.userAgentBypass?.bypassed || c.ipHeaderBypass?.bypassed || c.hostPortBypass?.bypassed || c.openRedirect);
 		if (bypassedAnyway || now === 'exposed' || now === 'passed') {
 			summary.stillOpen.push(entry(t, c));
 		} else if (now === 'blocked') {

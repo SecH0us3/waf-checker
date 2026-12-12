@@ -172,6 +172,18 @@ describe('WAF Checker API', () => {
 				},
 			},
 			{
+				category: 'Path Traversal',
+				method: 'GET',
+				payload: '../../etc/passwd',
+				status: 403,
+				responseTime: 40,
+				hostPortBypass: {
+					bypassed: true,
+					tested: 1,
+					hits: [{ host: 'example.com:443', status: 200, verdict: 'passed' }],
+				},
+			},
+			{
 				category: 'Command Injection',
 				method: 'GET',
 				payload: ';id',
@@ -187,6 +199,8 @@ describe('WAF Checker API', () => {
 		expect(html).toContain('showVirtualPatchModal(\'misses\')');
 		expect(html).toContain('Trusted IP Header Allow-List Bypass Detected');
 		expect(html).toContain('IP bypass via X-Forwarded-For: 127.0.0.1');
+		expect(html).toContain('Host:Port Rule Bypass Detected');
+		expect(html).toContain('Host:port bypass via example.com:443');
 		expect(html).toContain('Origin Baseline Returns 403/406');
 		expect(html).toContain('Origin 403');
 	});
@@ -351,5 +365,15 @@ describe('WAF Checker API', () => {
 		const data: any = await res.json();
 		expect(data.page).toBe(2);
 		expect(data.pageSize).toBe(3);
+	});
+
+	it('accepts testHostPortBypass=1 on /api/check', async () => {
+		const res = await SELF.fetch(
+			'https://example.com/api/check?url=https://example.com&categories=SQL%20Injection&pageSize=1&testHostPortBypass=1&spoofUserAgent=0&spoofIpHeaders=0&calibrateBaseline=0',
+		);
+		expect(res.status).toBe(200);
+		const data: any = await res.json();
+		expect(Array.isArray(data)).toBe(true);
+		expect(data).toHaveLength(1);
 	});
 });

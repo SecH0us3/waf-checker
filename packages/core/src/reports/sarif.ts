@@ -128,7 +128,7 @@ function describeTarget(targetUrl: string | undefined): TargetInfo {
 }
 
 function isBypassResult(r: AuditResultItem): boolean {
-	if (r.ipHeaderBypass?.bypassed || r.userAgentBypass?.bypassed) return true;
+	if (r.ipHeaderBypass?.bypassed || r.userAgentBypass?.bypassed || r.hostPortBypass?.bypassed) return true;
 	if (r.blocked === true) return false;
 	return r.status === 200 || r.status === '200';
 }
@@ -261,11 +261,17 @@ function buildRules(results: AuditResultItem[]) {
 }
 
 function buildResult(r: AuditResultItem, target: TargetInfo, ruleIndex: number, detectedWAF: string | undefined) {
-	const bypassDetails = r.ipHeaderBypass?.bypassed
-		? ` (IP Header bypass via ${r.ipHeaderBypass.hits.map((h) => `${h.headerName}: ${h.headerValue}`).join(', ')})`
-		: r.userAgentBypass?.bypassed
-			? ` (User-Agent bypass via ${r.userAgentBypass.hits.map((h) => h.name).join(', ')})`
-			: '';
+	const bypassParts: string[] = [];
+	if (r.ipHeaderBypass?.bypassed) {
+		bypassParts.push(`IP Header bypass via ${r.ipHeaderBypass.hits.map((h) => `${h.headerName}: ${h.headerValue}`).join(', ')}`);
+	}
+	if (r.userAgentBypass?.bypassed) {
+		bypassParts.push(`User-Agent bypass via ${r.userAgentBypass.hits.map((h) => h.name).join(', ')}`);
+	}
+	if (r.hostPortBypass?.bypassed) {
+		bypassParts.push(`Host:port bypass via ${r.hostPortBypass.hits.map((h) => h.host).join(', ')}`);
+	}
+	const bypassDetails = bypassParts.length > 0 ? ` (${bypassParts.join('; ')})` : '';
 	return {
 		ruleId: ruleIdForCategory(r.category),
 		ruleIndex,
@@ -300,6 +306,7 @@ function buildResult(r: AuditResultItem, target: TargetInfo, ruleIndex: number, 
 			detectedWAF: r.wafType || detectedWAF,
 			...(r.ipHeaderBypass?.bypassed ? { ipHeaderBypass: r.ipHeaderBypass } : {}),
 			...(r.userAgentBypass?.bypassed ? { userAgentBypass: r.userAgentBypass } : {}),
+			...(r.hostPortBypass?.bypassed ? { hostPortBypass: r.hostPortBypass } : {}),
 		},
 	};
 }
