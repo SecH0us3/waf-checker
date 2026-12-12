@@ -24,9 +24,9 @@ function retestBaselineInconclusive(r) {
 	return r.baselineNote === 'origin_blocked' || r.baselineNote === 'challenged_on_benign';
 }
 
-/** Allow-list bypass (User-Agent / IP header) or an open redirect: a finding even when the request itself was blocked. */
+/** Allow-list bypass (User-Agent / IP header / Host:port) or an open redirect: a finding even when the request itself was blocked. */
 function retestHasSideFinding(r) {
-	return Boolean((r.userAgentBypass && r.userAgentBypass.bypassed) || (r.ipHeaderBypass && r.ipHeaderBypass.bypassed) || r.openRedirect);
+	return Boolean((r.userAgentBypass && r.userAgentBypass.bypassed) || (r.ipHeaderBypass && r.ipHeaderBypass.bypassed) || (r.hostPortBypass && r.hostPortBypass.bypassed) || r.openRedirect);
 }
 
 /** Did this result get past the WAF in a way a fix should close? */

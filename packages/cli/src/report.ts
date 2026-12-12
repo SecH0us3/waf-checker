@@ -24,6 +24,7 @@ export interface CheckResult {
 	baselineNote?: 'origin_blocked' | 'custom_block_page' | 'challenged_on_benign';
 	userAgentBypass?: any;
 	ipHeaderBypass?: any;
+	hostPortBypass?: any;
 }
 
 export interface BatchResult {

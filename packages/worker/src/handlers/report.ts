@@ -114,6 +114,7 @@ function validateResults(value: unknown, where: string): AuditResultItem[] {
 		}
 		validateBypassInfo(item.ipHeaderBypass, `${at}.ipHeaderBypass`);
 		validateBypassInfo(item.userAgentBypass, `${at}.userAgentBypass`);
+		validateBypassInfo(item.hostPortBypass, `${at}.hostPortBypass`);
 	});
 	return value as AuditResultItem[];
 }

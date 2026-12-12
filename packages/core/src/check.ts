@@ -12,7 +12,7 @@ import { HTTPManipulationOptions, HTTPManipulator } from './http-manipulation';
 import { isValidTargetUrl, isInScopeRedirect, applyOriginIpOverride } from './utils/security';
 import { findCanaryRedirect } from './utils/redirect';
 import { substitutePayload, processCustomHeaders, randomUppercase, seededRandom, redactHeaders, redactUrl } from './utils/payload-utils';
-import { AuditResultItem, CheckResultEnvelope, UserAgentBypassInfo, IpHeaderBypassInfo } from './reports/types';
+import { AuditResultItem, CheckResultEnvelope, UserAgentBypassInfo, IpHeaderBypassInfo, HostPortBypassInfo } from './reports/types';
 import { scanTestKey } from './reports/diff';
 import { annotateSeverity } from './reports/severity';
 import { LegitUserAgent, resolveLegitUserAgents } from './payloads-data/legit-user-agents';
@@ -124,6 +124,101 @@ export async function probeIpHeaderBypass(
 }
 
 /**
+ * Return `hostname:defaultPort` (e.g. `example.com:443` or `example.com:80`)
+ * when the URL uses the scheme's default port (no explicit port, or an explicit
+ * default port that WHATWG `URL` normalizes to `""`). Returns `null` when the
+ * URL already specifies a non-default port (e.g. `:8443`) or is unparsable.
+ */
+export function hostWithExplicitDefaultPort(urlString: string): string | null {
+	try {
+		const u = new URL(urlString);
+		if (u.port !== '') return null;
+		const defaultPort = u.protocol === 'https:' ? '443' : u.protocol === 'http:' ? '80' : null;
+		if (!defaultPort || !u.hostname) return null;
+		return `${u.hostname}:${defaultPort}`;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Rewrite `urlString` so its authority explicitly carries the scheme's default
+ * port (e.g. `https://example.com:443/api`). Returns `null` if the URL already
+ * uses a non-default port or cannot be parsed.
+ */
+export function urlWithExplicitDefaultPort(urlString: string): string | null {
+	const hostWithPort = hostWithExplicitDefaultPort(urlString);
+	if (!hostWithPort) return null;
+	const u = new URL(urlString);
+	const prefix = `${u.protocol}//`;
+	const afterScheme = urlString.slice(prefix.length);
+	const restIdx = afterScheme.search(/[/?#]/);
+	const rest = restIdx === -1 ? '' : afterScheme.slice(restIdx);
+	const auth = u.username || u.password ? `${u.username}${u.password ? `:${u.password}` : ''}@` : '';
+	return `${prefix}${auth}${hostWithPort}${rest}`;
+}
+
+function hasExplicitHostHeader(headersObj?: Record<string, string>): boolean {
+	if (!headersObj) return false;
+	return Object.keys(headersObj).some((k) => k.toLowerCase() === 'host');
+}
+
+/**
+ * Replays a request that the WAF blocked (403/406) with the scheme's default
+ * port appended to the `Host` header (e.g. `Host: example.com:443`). Detects
+ * WAF rules that match `Host == "example.com"` strictly without normalizing
+ * default ports.
+ */
+export async function probeHostPortBypass(
+	reissue: (hostWithPort: string) => Promise<any>,
+	targetUrl: string,
+	detection: WAFDetectionResult | undefined,
+	probedPayload: string | undefined,
+	baseline?: BaselineProfile,
+): Promise<HostPortBypassInfo | undefined> {
+	const hostWithPort = hostWithExplicitDefaultPort(targetUrl);
+	if (!hostWithPort) return undefined;
+
+	const info: HostPortBypassInfo = { bypassed: false, tested: 1, hits: [] };
+	const res = await reissue(hostWithPort).catch(() => undefined);
+	const status = res ? res.status : 'ERR';
+	if (status === 'ERR') return info;
+
+	const bodyText = res?.bodyText || '';
+	const { blocked, verdict } = evaluateWAFVerdict(status, bodyText, detection, res?.response?.headers, probedPayload, baseline);
+	if (blocked) return info;
+
+	// Changing the Host header frequently elicits vhost/routing errors (400/404/421/5xx)
+	// from CDNs/origins that do not recognize `host:port`. Only count the probe as a
+	// bypass when the response is 2xx/3xx or structurally matches a non-blocked baseline.
+	const numStatus = typeof status === 'number' ? status : parseInt(String(status), 10);
+	const isVhostRejection = Number.isNaN(numStatus) || numStatus === 400 || numStatus === 404 || numStatus === 421 || numStatus >= 500;
+	if (isVhostRejection) return info;
+
+	const isSuccessOrRedirect = numStatus >= 200 && numStatus < 400;
+	const matchesBaseline =
+		baseline !== undefined &&
+		!baseline.wafBlockedOnBenign &&
+		baseline.status !== undefined &&
+		Number(baseline.status) === numStatus &&
+		areBodiesStructurallySimilar(
+			computeBodySignature(bodyText),
+			bodyText.length,
+			baseline.bodySignature,
+			baseline.bodyLength,
+		);
+	if (!isSuccessOrRedirect && !matchesBaseline) return info;
+
+	info.bypassed = true;
+	info.hits.push({
+		host: hostWithPort,
+		status,
+		verdict: verdict as 'passed' | 'exposed',
+	});
+	return info;
+}
+
+/**
  * Trusted-UA / IP-header probes in flight at once per blocked request. Kept below
  * the Workers limit of 6 simultaneously open connections.
  */
@@ -159,10 +254,11 @@ const WORKER_RESERVED_SUBREQUESTS = 50;
 export function maxWorkerPageSize(opts: {
 	legitUserAgentCount: number;
 	trustedIpHeaderCount?: number;
+	testHostPortBypass?: boolean;
 	followRedirect: boolean;
 }): number {
 	const fetchesPerRequest = opts.followRedirect ? MAX_REDIRECTS + 1 : 1;
-	const perItem = (1 + opts.legitUserAgentCount + (opts.trustedIpHeaderCount || 0)) * fetchesPerRequest;
+	const perItem = (1 + opts.legitUserAgentCount + (opts.trustedIpHeaderCount || 0) + (opts.testHostPortBypass ? 1 : 0)) * fetchesPerRequest;
 	return Math.max(1, Math.floor((WORKER_SUBREQUEST_LIMIT - WORKER_RESERVED_SUBREQUESTS) / perItem));
 }
 
@@ -300,6 +396,27 @@ export async function sendRequest(
 					// other host, so stop here and report the redirect itself.
 					if (!isInScopeRedirect(currentUrl, nextUrl)) {
 						break;
+					}
+
+					// Update or clear a pinned Host header across origin changes (scheme/host/port).
+					if (currentHeaders?.has('host')) {
+						try {
+							const nextU = new URL(nextUrl);
+							const currU = new URL(currentUrl);
+							if (nextU.origin !== currU.origin) {
+								const newHeaders = new Headers(currentHeaders);
+								const updatedHost =
+									nextU.hostname.toLowerCase() === currU.hostname.toLowerCase() && nextU.port === ''
+										? hostWithExplicitDefaultPort(nextUrl)
+										: null;
+								if (updatedHost) {
+									newHeaders.set('Host', updatedHost);
+								} else {
+									newHeaders.delete('host');
+								}
+								currentHeaders = newHeaders;
+							}
+						} catch {}
 					}
 
 					const status = resp.status;
@@ -961,6 +1078,12 @@ export interface CheckExecutionOptions {
 	 */
 	spoofIpHeaders?: boolean | TrustedIpHeader[];
 	/**
+	 * Host:port rule bypass test. Replays blocked (403/406) requests with the
+	 * scheme's default port appended to the Host header (`example.com:443` /
+	 * `example.com:80`) to detect strict Host-matching WAF rules.
+	 */
+	testHostPortBypass?: boolean;
+	/**
 	 * Baseline calibration before scanning. `true` sends one benign calibration
 	 * request; a `BaselineProfile` object reuses a previously captured baseline
 	 * (e.g. across pages of a multi-page scan).
@@ -1015,6 +1138,7 @@ export async function handleApiCheckWithEnvelope(
 				maxWorkerPageSize({
 					legitUserAgentCount: legitUserAgents.length,
 					trustedIpHeaderCount: trustedIpHeaders.length,
+					testHostPortBypass: Boolean(options?.testHostPortBypass),
 					followRedirect,
 				}),
 			)
@@ -1279,6 +1403,35 @@ export async function handleApiCheckWithEnvelope(
 				);
 			}
 
+			let hostPortBypass: HostPortBypassInfo | undefined;
+			if (
+				options?.testHostPortBypass &&
+				blocked &&
+				(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406') &&
+				!hasExplicitHostHeader(headersObj)
+			) {
+				const explicitUrl = urlWithExplicitDefaultPort(fileUrl) || fileUrl;
+				hostPortBypass = await probeHostPortBypass(
+					(hostWithPort) =>
+						sendRequest(
+							explicitUrl,
+							'GET',
+							undefined,
+							{ ...(headersObj || {}), Host: hostWithPort },
+							undefined,
+							followRedirect,
+							useEnhancedPayloads,
+							detectedWAFType,
+							undefined,
+							options,
+						),
+					fileUrl,
+					wafDetectionResult,
+					currentPayload,
+					fileCheckBaseline,
+				);
+			}
+
 			const openRedirect = findCanaryRedirect(itemStatus, res?.response?.headers, fileUrl);
 			return {
 				category,
@@ -1295,6 +1448,7 @@ export async function handleApiCheckWithEnvelope(
 				error: itemError,
 				userAgentBypass,
 				...(ipHeaderBypass ? { ipHeaderBypass } : {}),
+				...(hostPortBypass ? { hostPortBypass } : {}),
 				...(openRedirect ? { openRedirect } : {}),
 			};
 		};
@@ -1414,6 +1568,35 @@ export async function handleApiCheckWithEnvelope(
 									);
 								}
 
+								let hostPortBypass: HostPortBypassInfo | undefined;
+								if (
+									options?.testHostPortBypass &&
+									blocked &&
+									(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406') &&
+									!hasExplicitHostHeader(headersObj)
+								) {
+									const explicitUrl = urlWithExplicitDefaultPort(url) || url;
+									hostPortBypass = await probeHostPortBypass(
+										(hostWithPort) =>
+											sendRequest(
+												explicitUrl,
+												finalMethod,
+												finalPayload,
+												{ ...(headersObj || {}), Host: hostWithPort },
+												payloadTemplate,
+												followRedirect,
+												useEnhancedPayloads,
+												detectedWAFType,
+												undefined,
+												options,
+											),
+										url,
+										wafDetectionResult,
+										currentPayload,
+										baselineProfile,
+									);
+								}
+
 								return {
 									category,
 									payload: currentPayload,
@@ -1431,6 +1614,7 @@ export async function handleApiCheckWithEnvelope(
 									error: itemError,
 									userAgentBypass,
 									...(ipHeaderBypass ? { ipHeaderBypass } : {}),
+									...(hostPortBypass ? { hostPortBypass } : {}),
 								};
 							});
 						}
@@ -1585,6 +1769,35 @@ export async function handleApiCheckWithEnvelope(
 								}
 							}
 
+							let hostPortBypass: HostPortBypassInfo | undefined;
+							if (
+								options?.testHostPortBypass &&
+								blocked &&
+								(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406') &&
+								!hasExplicitHostHeader(currentHeadersObj)
+							) {
+								const explicitUrl = urlWithExplicitDefaultPort(url) || url;
+								hostPortBypass = await probeHostPortBypass(
+									(hostWithPort) =>
+										sendRequest(
+											explicitUrl,
+											currentMethod,
+											undefined,
+											{ ...currentHeadersObj, Host: hostWithPort },
+											payloadTemplate,
+											followRedirect,
+											useEnhancedPayloads,
+											detectedWAFType,
+											undefined,
+											options,
+										),
+									url,
+									wafDetectionResult,
+									currentPayload,
+									baselineProfile,
+								);
+							}
+
 							return {
 								category,
 								payload: currentPayload,
@@ -1600,6 +1813,7 @@ export async function handleApiCheckWithEnvelope(
 								error: itemError,
 								userAgentBypass,
 								...(ipHeaderBypass ? { ipHeaderBypass } : {}),
+								...(hostPortBypass ? { hostPortBypass } : {}),
 							};
 						});
 					}

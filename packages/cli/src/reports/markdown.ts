@@ -72,6 +72,7 @@ export function generateMarkdownReport(
 	const missedItems = results.filter((r) => r.status === 404 || r.status === '404');
 	const uaBypassItems = results.filter((r) => r.userAgentBypass?.bypassed);
 	const ipBypassItems = results.filter((r) => r.ipHeaderBypass?.bypassed);
+	const hostPortBypassItems = results.filter((r) => r.hostPortBypass?.bypassed);
 
 	// Status badge
 	const scoreEmoji = protectionScore >= 90 ? '🟢' : protectionScore >= 70 ? '🟡' : '🔴';
@@ -172,6 +173,9 @@ export function generateMarkdownReport(
 		}
 		if (ipBypassItems.length > 0) {
 			lines.push(`- **Trusted IP Header Bypasses (${ipBypassItems.length}):** Blocked normally, but reached origin when spoofing proxy forwarding headers (\`X-Forwarded-For\`, \`X-Real-IP\`, etc.).`);
+		}
+		if (hostPortBypassItems.length > 0) {
+			lines.push(`- **Host:port Rule Bypasses (${hostPortBypassItems.length}):** Blocked normally, but reached origin when appending the explicit default port to the \`Host\` header (e.g. \`Host: example.com:443\`).`);
 		}
 	}
 

@@ -76,7 +76,7 @@ export interface FindingScore {
  */
 export function scoreFinding(r: AuditResultItem): FindingScore | undefined {
 	const make = (score: number, kind: FindingKind): FindingScore => ({ score, kind, severity: severityForScore(score) });
-	if (r.userAgentBypass?.bypassed || r.ipHeaderBypass?.bypassed) return make(9.5, 'allow-list bypass');
+	if (r.userAgentBypass?.bypassed || r.ipHeaderBypass?.bypassed || r.hostPortBypass?.bypassed) return make(9.5, 'allow-list bypass');
 	if (r.openRedirect) return make(6.0, 'open redirect');
 	if (r.error || r.blocked === true || isBaselineInconclusive(r)) return undefined;
 
@@ -122,9 +122,14 @@ export interface PriorityItem {
 function actionFor(category: string, kind: FindingKind, sample: AuditResultItem): string {
 	switch (kind) {
 		case 'allow-list bypass': {
+			if (sample.hostPortBypass?.bypassed && !sample.userAgentBypass?.bypassed && !sample.ipHeaderBypass?.bypassed) {
+				const hosts = (sample.hostPortBypass.hits ?? []).map((h) => h.host).slice(0, 2).join(', ');
+				return `Normalize the Host header (strip default :80/:443 ports or match hostname without port) in WAF rules instead of exact matching against the raw Host header${hosts ? ` (bypassed via ${hosts})` : ''}.`;
+			}
 			const via = [
 				...(sample.userAgentBypass?.hits ?? []).map((h) => `User-Agent "${h.name}"`),
 				...(sample.ipHeaderBypass?.hits ?? []).map((h) => `${h.headerName}: ${h.headerValue}`),
+				...(sample.hostPortBypass?.hits ?? []).map((h) => `Host: ${h.host}`),
 			];
 			return `Stop exempting requests by client-supplied identity${via.length ? ` (${via.slice(0, 2).join(', ')})` : ''}: verify bots by reverse DNS / published IP ranges and only trust forwarding headers set by your own proxy.`;
 		}

@@ -426,6 +426,10 @@
 							<label class="form-check-label" for="spoofIpHeaders" title="Replays blocked (403/406) requests with X-Forwarded-For / X-Real-IP / True-Client-IP to detect trusted proxy IP allow-list bypasses">Trusted IP Header bypass test</label>
 						</div>
 						<div class="form-check">
+							<input class="form-check-input" type="checkbox" id="testHostPortBypass" />
+							<label class="form-check-label" for="testHostPortBypass" title="Replays blocked (403/406) requests with an explicit default port (Host: example.com:443 / :80) to detect strict Host-header WAF rules. Note: Cloudflare Workers fetch() normalizes default ports on the edge — use the CLI for accurate wire-level Host:port testing.">Host:port bypass test (CLI-only effect)</label>
+						</div>
+						<div class="form-check">
 							<input class="form-check-input" type="checkbox" id="calibrateBaseline" checked />
 							<label class="form-check-label" for="calibrateBaseline" title="Captures a benign baseline request to distinguish origin 403s from real WAF blocks and detect custom soft-block pages">Baseline Calibration</label>
 						</div>

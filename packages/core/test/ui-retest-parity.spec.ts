@@ -21,7 +21,7 @@ function buildResults(): AuditResultItem[] {
 	const blockeds = [undefined, true, false];
 	const errors = [null, 'timeout'];
 	const notes = [undefined, 'origin_blocked', 'challenged_on_benign', 'custom_block_page'] as const;
-	const sides = ['none', 'ua', 'ip', 'redirect'];
+	const sides = ['none', 'ua', 'ip', 'hostPort', 'redirect'];
 	const out: AuditResultItem[] = [];
 	let i = 0;
 	for (const status of statuses)
@@ -44,6 +44,7 @@ function buildResults(): AuditResultItem[] {
 							};
 							if (side === 'ua') item.userAgentBypass = { bypassed: true, tested: 1, hits: [] };
 							if (side === 'ip') item.ipHeaderBypass = { bypassed: i % 2 === 0, tested: 1, hits: [] };
+							if (side === 'hostPort') item.hostPortBypass = { bypassed: i % 2 === 0, tested: 1, hits: [] };
 							if (side === 'redirect') item.openRedirect = { location: '//evil.com', target: 'evil.com', via: 'location' };
 							out.push(item);
 							i++;

@@ -233,6 +233,7 @@ export default {
 			// API; the UI/CLI enable them and pass spoofUserAgent=1 / spoofIpHeaders=1.
 			const spoofUserAgents = urlObj.searchParams.get('spoofUserAgent') === '1';
 			const spoofIpHeaders = urlObj.searchParams.get('spoofIpHeaders') === '1';
+			const testHostPortBypass = urlObj.searchParams.get('testHostPortBypass') === '1';
 			const calibrateBaselineParam = urlObj.searchParams.get('calibrateBaseline') === '1';
 			const calibrateBaseline = bodyBaseline || calibrateBaselineParam;
 			const concurrencyParam = urlObj.searchParams.get('concurrency');
@@ -281,6 +282,7 @@ export default {
 					pageSize,
 					spoofUserAgents,
 					spoofIpHeaders,
+					testHostPortBypass,
 					calibrateBaseline,
 					concurrency,
 					originIpOverride,

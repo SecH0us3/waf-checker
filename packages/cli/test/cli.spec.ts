@@ -233,6 +233,7 @@ describe('CLI Argument Processing', () => {
 			// Every extra request is suppressed so N tests == N requests.
 			expect(opts.spoofUserAgents).toBe(false);
 			expect(opts.spoofIpHeaders).toBe(false);
+			expect(opts.testHostPortBypass).toBe(false);
 			expect(opts.calibrateBaseline).toBe(false);
 			expect(exitCode).toBeNull();
 		});
@@ -251,6 +252,7 @@ describe('CLI Argument Processing', () => {
 			const opts = (core.handleApiCheckFiltered as any).mock.calls.at(-1).at(-1);
 			expect(opts.spoofUserAgents).toBe(true);
 			expect(opts.spoofIpHeaders).toBe(true);
+			expect(opts.testHostPortBypass).toBe(true);
 			expect(opts.calibrateBaseline).toBe(true);
 		});
 
@@ -778,6 +780,38 @@ describe('CLI Argument Processing', () => {
 			expect(logged).toContain('TRUSTED IP HEADER ALLOW-LIST BYPASSES DETECTED');
 			expect(logged).toContain('Origin 403:');
 			expect(logged).not.toContain('Perfect Score');
+		});
+
+		it('passes testHostPortBypass: false when --no-host-port-bypass is set', async () => {
+			await expect(
+				program.parseAsync(['node', 'index.js', 'check', 'https://example.com', '--no-host-port-bypass'])
+			).resolves.toBeDefined();
+
+			const options = vi.mocked(core.handleApiCheckFiltered).mock.calls[0][15];
+			expect(options?.testHostPortBypass).toBe(false);
+		});
+
+		it('exits 1 on Host:port rule bypass when --fail-on-bypass or --threshold is set and logs details', async () => {
+			vi.mocked(core.handleApiCheckFiltered).mockResolvedValueOnce([
+				{
+					status: 403, method: 'GET', payload: 'test', responseTime: 90, category: 'SQL Injection',
+					hostPortBypass: {
+						bypassed: true, tested: 1,
+						hits: [{ host: 'example.com:443', status: 200, verdict: 'passed' }],
+					},
+				},
+			]);
+
+			await expect(
+				program.parseAsync(['node', 'index.js', 'check', 'https://example.com', '--fail-on-bypass'])
+			).rejects.toThrow('process.exit(1)');
+
+			expect(exitCode).toBe(1);
+			const logged = consoleLogSpy.mock.calls.map((c: any[]) => c.join(' ')).join('\n');
+			expect(logged).toContain('HOST:PORT RULE BYPASSES DETECTED');
+			expect(logged).toContain('example.com:443');
+			expect(logged).not.toContain('Perfect Score');
+			expect(consoleErrorSpy).toHaveBeenCalledWith(expect.stringContaining('Host:port rule bypass'));
 		});
 	});
 

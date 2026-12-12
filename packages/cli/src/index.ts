@@ -2,6 +2,10 @@
 import { Command } from 'commander';
 import { createRequire } from 'node:module';
 import { lookup as dnsLookup } from 'node:dns';
+import * as http from 'node:http';
+import * as https from 'node:https';
+import { isIP } from 'node:net';
+import * as zlib from 'node:zlib';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -145,6 +149,8 @@ export interface FetchOptions {
 	targetHost?: string;
 	/** Skip TLS certificate verification (curl -k). Dangerous; opt-in only. */
 	insecure?: boolean;
+	/** Enable raw HTTP/1.1 transport when a request sets an explicit `Host` header. */
+	explicitHost?: boolean;
 }
 
 // undici is only needed for a custom dispatcher (--proxy, --origin-ip,
@@ -157,31 +163,266 @@ function undici(): typeof import('undici') {
 	return (undiciModule ??= nodeRequire('undici') as typeof import('undici'));
 }
 
+const MAX_EXPLICIT_HOST_BODY_BYTES = 5 * 1024 * 1024;
+const EXPLICIT_HOST_TIMEOUT_MS = 15_000;
+
+function decompressExplicitHostBody(
+	rawBuf: Buffer,
+	encodingHeader: string | string[] | undefined,
+): { body: Buffer; decompressed: boolean } {
+	const enc = (Array.isArray(encodingHeader) ? encodingHeader[0] : encodingHeader || '')
+		.split(',')[0]
+		.trim()
+		.toLowerCase();
+	if (!enc || enc === 'identity') return { body: rawBuf, decompressed: false };
+	try {
+		if (enc === 'gzip' || enc === 'x-gzip') return { body: zlib.gunzipSync(rawBuf), decompressed: true };
+		if (enc === 'deflate') return { body: zlib.inflateSync(rawBuf), decompressed: true };
+		if (enc === 'br') return { body: zlib.brotliDecompressSync(rawBuf), decompressed: true };
+	} catch {
+		return { body: rawBuf, decompressed: false };
+	}
+	return { body: rawBuf, decompressed: false };
+}
+
+// Raw HTTP/1.1 transport used by the CLI when a request explicitly sets the
+// `Host` header (e.g. `Host: example.com:443`). Standard WHATWG `fetch()` treats
+// `Host` as a forbidden header and strips default `:443`/`:80` ports from URLs,
+// so `node:http` / `node:https` is required to put `Host: host:port` on the wire.
+async function fetchWithExplicitHost(url: string, init: RequestInit | undefined, opts: FetchOptions): Promise<Response> {
+	const u = new URL(url);
+	const isHttps = u.protocol === 'https:';
+	if (!isHttps && u.protocol !== 'http:') {
+		throw new Error(`Unsupported protocol for explicit Host header: ${u.protocol}`);
+	}
+
+	const headersObj: Record<string, string> = {};
+	if (init?.headers) {
+		new Headers(init.headers).forEach((value, key) => {
+			headersObj[key.toLowerCase() === 'host' ? 'Host' : key] = value;
+		});
+	}
+	// Match undici/fetch default User-Agent so WAFs that block UA-less requests do not produce false negatives.
+	if (!Object.keys(headersObj).some((k) => k.toLowerCase() === 'user-agent')) {
+		headersObj['User-Agent'] = 'node';
+	}
+
+	let bodyBuf: Buffer | undefined;
+	if (init?.body !== undefined && init?.body !== null) {
+		if (typeof init.body === 'string') {
+			bodyBuf = Buffer.from(init.body);
+		} else if (init.body instanceof URLSearchParams) {
+			bodyBuf = Buffer.from(init.body.toString());
+			if (!Object.keys(headersObj).some((k) => k.toLowerCase() === 'content-type')) {
+				headersObj['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+			}
+		} else if (Buffer.isBuffer(init.body)) {
+			bodyBuf = init.body;
+		} else if (ArrayBuffer.isView(init.body)) {
+			bodyBuf = Buffer.from(init.body.buffer, init.body.byteOffset, init.body.byteLength);
+		} else if (init.body instanceof ArrayBuffer) {
+			bodyBuf = Buffer.from(init.body);
+		} else {
+			bodyBuf = Buffer.from(String(init.body));
+		}
+	}
+	if (bodyBuf !== undefined && !Object.keys(headersObj).some((k) => k.toLowerCase() === 'content-length')) {
+		headersObj['Content-Length'] = String(bodyBuf.byteLength);
+	}
+
+	const bareHostname = u.hostname.startsWith('[') && u.hostname.endsWith(']') ? u.hostname.slice(1, -1) : u.hostname;
+	const port = u.port ? Number(u.port) : isHttps ? 443 : 80;
+	const requestOptions: https.RequestOptions = {
+		hostname: bareHostname,
+		port,
+		path: `${u.pathname}${u.search}`,
+		method: init?.method || 'GET',
+		headers: headersObj,
+		...(opts.originIp && opts.targetHost ? { lookup: originIpLookup(opts.originIp, opts.targetHost) } : {}),
+		...(isHttps
+			? {
+					...(isIP(bareHostname) === 0 ? { servername: bareHostname } : {}),
+					rejectUnauthorized: !opts.insecure,
+				}
+			: {}),
+	};
+
+	const signal = init?.signal;
+	if (signal?.aborted) {
+		throw Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+	}
+
+	return await new Promise<Response>((resolve, reject) => {
+		let settled = false;
+		const cleanup = () => {
+			signal?.removeEventListener('abort', onAbort);
+		};
+		const fail = (err: unknown) => {
+			if (settled) return;
+			settled = true;
+			cleanup();
+			reject(err);
+		};
+
+		const transport = isHttps ? https : http;
+		const req = transport.request(requestOptions, (res) => {
+			const chunks: Buffer[] = [];
+			let totalBytes = 0;
+			res.on('data', (chunk: Buffer | string) => {
+				if (totalBytes >= MAX_EXPLICIT_HOST_BODY_BYTES) return;
+				const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+				const remaining = MAX_EXPLICIT_HOST_BODY_BYTES - totalBytes;
+				const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
+				chunks.push(slice);
+				totalBytes += slice.byteLength;
+			});
+			res.on('end', () => {
+				if (settled) return;
+				settled = true;
+				cleanup();
+				const resHeaders = new Headers();
+				for (const [k, v] of Object.entries(res.headers)) {
+					if (v === undefined) continue;
+					if (Array.isArray(v)) {
+						for (const item of v) resHeaders.append(k, item);
+					} else {
+						resHeaders.set(k, v);
+					}
+				}
+				const status = res.statusCode ?? 500;
+				const noBodyStatus = status === 204 || status === 205 || status === 304;
+				let responseBody: Uint8Array<ArrayBuffer> | null = null;
+				if (!noBodyStatus) {
+					const rawBuf = Buffer.concat(chunks);
+					const { body, decompressed } = decompressExplicitHostBody(rawBuf, res.headers['content-encoding']);
+					responseBody = new Uint8Array(body);
+					if (decompressed) {
+						resHeaders.delete('content-encoding');
+						resHeaders.delete('content-length');
+					}
+				}
+				resolve(
+					new Response(responseBody, {
+						status,
+						statusText: res.statusMessage || '',
+						headers: resHeaders,
+					}),
+				);
+			});
+			res.on('error', fail);
+		});
+
+		const onAbort = () => {
+			const abortErr = Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
+			req.destroy(abortErr);
+			fail(abortErr);
+		};
+		signal?.addEventListener('abort', onAbort, { once: true });
+
+		req.setTimeout(EXPLICIT_HOST_TIMEOUT_MS, () => {
+			const timeoutErr = Object.assign(new Error(`Request timed out after ${EXPLICIT_HOST_TIMEOUT_MS}ms`), { name: 'AbortError' });
+			req.destroy(timeoutErr);
+			fail(timeoutErr);
+		});
+
+		req.on('error', fail);
+		if (bodyBuf !== undefined) req.write(bodyBuf);
+		req.end();
+	});
+}
+
 // Helper to get a custom fetch with proxy, origin-IP override and/or insecure-TLS
 // support. All connector tweaks compose onto the same undici dispatcher so they
 // can be combined (e.g. --origin-ip together with --insecure).
 export function getFetch(opts: FetchOptions = {}): typeof fetch {
-	const { proxy, originIp, targetHost, insecure } = opts;
+	const { proxy, originIp, targetHost, insecure, explicitHost } = opts;
+	const tlsOpts = insecure ? { rejectUnauthorized: false } : undefined;
+	const proxyDispatcher = proxy
+		? new (undici().ProxyAgent)(tlsOpts ? { uri: proxy, requestTls: tlsOpts } : proxy)
+		: undefined;
+
+	const wrapHostOverride = (baseFetch: typeof fetch): typeof fetch => {
+		return (async (url: any, init?: RequestInit) => {
+			const hasExplicitHost = Boolean(init?.headers && new Headers(init.headers).has('host'));
+			if (hasExplicitHost) {
+				if (proxyDispatcher) {
+					const reqHeaders: Record<string, string> = {};
+					new Headers(init!.headers).forEach((v, k) => {
+						reqHeaders[k.toLowerCase() === 'host' ? 'Host' : k] = v;
+					});
+					if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'user-agent')) {
+						reqHeaders['User-Agent'] = 'node';
+					}
+					const body =
+						init?.body instanceof URLSearchParams
+							? init.body.toString()
+							: (init?.body as any);
+					if (init?.body instanceof URLSearchParams && !Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'content-type')) {
+						reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+					}
+					const uRes = await undici().request(String(url), {
+						method: (init?.method || 'GET') as any,
+						headers: reqHeaders,
+						body,
+						dispatcher: proxyDispatcher,
+						signal: init?.signal ?? undefined,
+					});
+					const resHeaders = new Headers();
+					for (const [k, v] of Object.entries(uRes.headers)) {
+						if (v === undefined) continue;
+						if (Array.isArray(v)) {
+							for (const item of v) resHeaders.append(k, item);
+						} else {
+							resHeaders.set(k, v);
+						}
+					}
+					const noBodyStatus = uRes.statusCode === 204 || uRes.statusCode === 205 || uRes.statusCode === 304;
+					let buf: Uint8Array<ArrayBuffer> | null = null;
+					if (noBodyStatus) {
+						await uRes.body.dump();
+					} else {
+						const rawChunks: Buffer[] = [];
+						let totalBytes = 0;
+						for await (const chunk of uRes.body) {
+							if (totalBytes >= MAX_EXPLICIT_HOST_BODY_BYTES) continue;
+							const b = typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk);
+							const remaining = MAX_EXPLICIT_HOST_BODY_BYTES - totalBytes;
+							const slice = b.byteLength > remaining ? b.subarray(0, remaining) : b;
+							rawChunks.push(slice);
+							totalBytes += slice.byteLength;
+						}
+						const rawBuf = Buffer.concat(rawChunks);
+						const { body: decompressedBody, decompressed } = decompressExplicitHostBody(rawBuf, uRes.headers['content-encoding']);
+						buf = new Uint8Array(decompressedBody);
+						if (decompressed) {
+							resHeaders.delete('content-encoding');
+							resHeaders.delete('content-length');
+						}
+					}
+					return new Response(buf, { status: uRes.statusCode, headers: resHeaders });
+				}
+				return fetchWithExplicitHost(String(url), init, opts);
+			}
+			return baseFetch(url, init);
+		}) as typeof fetch;
+	};
+
 	const bind = (dispatcher: any): typeof fetch => {
 		const undiciFetch = undici().fetch;
 		return ((url: any, init: any) => undiciFetch(url, { ...init, dispatcher })) as any;
 	};
-	// Single source of truth for the insecure-TLS decision, applied to whichever
-	// dispatcher we build below (undici uses `requestTls` for a proxy's end-server
-	// TLS and `connect` for a direct connection).
-	const tlsOpts = insecure ? { rejectUnauthorized: false } : undefined;
 
-	if (proxy) {
-		return bind(new (undici().ProxyAgent)(tlsOpts ? { uri: proxy, requestTls: tlsOpts } : proxy));
+	if (proxyDispatcher) {
+		return wrapHostOverride(bind(proxyDispatcher));
 	}
 
 	const connect: Record<string, any> = { ...(tlsOpts ?? {}) };
 	if (originIp && targetHost) connect.lookup = originIpLookup(originIp, targetHost);
 
 	if (Object.keys(connect).length > 0) {
-		return bind(new (undici().Agent)({ connect }));
+		return wrapHostOverride(bind(new (undici().Agent)({ connect })));
 	}
-	return globalThis.fetch;
+	return explicitHost ? wrapHostOverride(globalThis.fetch) : globalThis.fetch;
 }
 
 // Helper to read custom headers from file or string
@@ -573,6 +814,7 @@ checkCmd
 	.option('--padding <size>', 'Enable WAF inspection buffer padding evasion (e.g. 8kb, 16kb, 64kb, 128kb)')
 	.option('--no-spoof-user-agent', 'Disable the legitimate User-Agent bypass test (replays blocked 403 requests as Googlebot, Slackbot, etc.)')
 	.option('--no-spoof-ip', 'Disable the trusted IP header bypass test (replays blocked 403/406 requests with X-Forwarded-For, X-Real-IP, True-Client-IP, etc.)')
+	.option('--no-host-port-bypass', 'Disable the Host:port bypass test (replays blocked 403/406 requests with explicit default port, e.g. Host: example.com:443)')
 	.option('--no-calibrate-baseline', 'Disable baseline calibration before scanning')
 	.option('--concurrency <number>', 'Number of concurrent payload requests', '5')
 	.option('--json', 'Output results in JSON format')
@@ -658,7 +900,7 @@ checkCmd
 				console.error(colors.yellow('⚠️  --insecure: TLS certificate verification is DISABLED for this scan.'));
 			}
 			if (requestLimit !== undefined && !isQuiet) {
-				console.error(colors.dim(`[i] --limit ${requestLimit}: baseline calibration and UA/IP bypass probe replays disabled so the scan issues exactly ${requestLimit} request(s) (plus redirect hops if --follow-redirects).`));
+				console.error(colors.dim(`[i] --limit ${requestLimit}: baseline calibration and UA/IP/Host:port bypass probe replays disabled so the scan issues exactly ${requestLimit} request(s) (plus redirect hops if --follow-redirects).`));
 				if (options.autoDetectWaf || options.reverse || options.reverseEngineer) {
 					console.error(colors.dim('[i] note: --auto-detect-waf / --reverse perform their own probing that is not counted against --limit.'));
 				}
@@ -669,7 +911,7 @@ checkCmd
 
 			// Scope the DNS override to the target host only.
 			const targetHost = originIp ? new URL(url.replace(/\{PAYLOAD\}/g, 'test-payload')).hostname : undefined;
-			const customFetch = getFetch({ proxy: options.proxy, originIp, targetHost, insecure: Boolean(options.insecure) });
+			const customFetch = getFetch({ proxy: options.proxy, originIp, targetHost, insecure: Boolean(options.insecure), explicitHost: true });
 			const methods = parseCommaList(options.methods) || ['GET'];
 			const categories = parseCommaList(options.categories);
 			const headers = parseCustomHeaders(options.customHeaders);
@@ -715,6 +957,7 @@ checkCmd
 					// surfaced by the --threshold warning above, not silently.
 					spoofUserAgents: requestLimit === undefined && options.spoofUserAgent !== false,
 					spoofIpHeaders: requestLimit === undefined && options.spoofIp !== false,
+					testHostPortBypass: requestLimit === undefined && options.hostPortBypass !== false,
 					calibrateBaseline: requestLimit === undefined && options.calibrateBaseline !== false,
 					concurrency,
 					pageSize: requestLimit ?? ALL_PAYLOADS_PAGE_SIZE,
@@ -804,6 +1047,7 @@ checkCmd
 			// stays honest, but they still fail CI checks below.
 			const uaBypasses = results.filter((r: any) => r.userAgentBypass?.bypassed);
 			const ipBypasses = results.filter((r: any) => r.ipHeaderBypass?.bypassed);
+			const hostPortBypasses = results.filter((r: any) => r.hostPortBypass?.bypassed);
 
 			const protectionScore = results.length ? Math.round((blocked.length / results.length) * 100) : 100;
 
@@ -832,7 +1076,7 @@ checkCmd
 					console.log(`... and ${colors.yellow(String(bypassed.length - 50))} more bypasses.`);
 				}
 				console.log('--------------------------------------------------------------------------------');
-			} else if (uaBypasses.length === 0 && ipBypasses.length === 0) {
+			} else if (uaBypasses.length === 0 && ipBypasses.length === 0 && hostPortBypasses.length === 0) {
 				console.log(`\n${colors.green('🛡️ Perfect Score: All attack vectors were successfully blocked.')}`);
 			}
 
@@ -870,6 +1114,25 @@ checkCmd
 				});
 				if (ipBypasses.length > 50) {
 					console.log(`  ... and ${colors.yellow(String(ipBypasses.length - 50))} more Trusted IP header bypasses.`);
+				}
+				console.log('--------------------------------------------------------------------------------');
+			}
+
+			// Host:port rule bypasses: requests blocked normally that sailed through
+			// when appending the default port (e.g. Host: example.com:443).
+			if (hostPortBypasses.length > 0) {
+				console.log(`\n${colors.red('🔌 HOST:PORT RULE BYPASSES DETECTED:')}`);
+				console.log(colors.yellow('   (blocked normally, but let through when appending the default port to the Host header)'));
+				console.log('--------------------------------------------------------------------------------');
+				hostPortBypasses.slice(0, 50).forEach((r: any) => {
+					const hostsList = r.hostPortBypass.hits.map((h: any) => h.host).join(', ');
+					const cat = colors.cyan(r.category);
+					const pay = colors.bold(String(r.payload).substring(0, 50));
+					console.log(`  • ${cat} [${r.method}] ${colors.green('403')} ${colors.red('→ bypassed')} via Host: ${colors.red(hostsList)}`);
+					console.log(`      payload: ${pay}`);
+				});
+				if (hostPortBypasses.length > 50) {
+					console.log(`  ... and ${colors.yellow(String(hostPortBypasses.length - 50))} more Host:port bypasses.`);
 				}
 				console.log('--------------------------------------------------------------------------------');
 			}
@@ -982,14 +1245,19 @@ checkCmd
 					console.error(colors.red(`CI/CD Threshold Failed: ${ipBypasses.length} Trusted IP header allow-list bypass(es) detected.`));
 					process.exit(1);
 				}
+				if (hostPortBypasses.length > 0) {
+					console.error(colors.red(`CI/CD Threshold Failed: ${hostPortBypasses.length} Host:port rule bypass(es) detected.`));
+					process.exit(1);
+				}
 			}
 
-			if (options.failOnBypass && (bypassed.length > 0 || uaBypasses.length > 0 || ipBypasses.length > 0 || openRedirects.length > 0)) {
+			if (options.failOnBypass && (bypassed.length > 0 || uaBypasses.length > 0 || ipBypasses.length > 0 || hostPortBypasses.length > 0 || openRedirects.length > 0)) {
 				const parts = [];
 				if (openRedirects.length > 0) parts.push(`${openRedirects.length} open redirect(s)`);
 				if (bypassed.length > 0) parts.push(`${bypassed.length} bypass(es)`);
 				if (uaBypasses.length > 0) parts.push(`${uaBypasses.length} User-Agent allow-list bypass(es)`);
 				if (ipBypasses.length > 0) parts.push(`${ipBypasses.length} Trusted IP header allow-list bypass(es)`);
+				if (hostPortBypasses.length > 0) parts.push(`${hostPortBypasses.length} Host:port rule bypass(es)`);
 				console.error(colors.red(`CI/CD Check Failed: ${parts.join(' and ')} detected.`));
 				process.exit(1);
 			}

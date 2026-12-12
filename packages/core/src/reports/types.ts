@@ -35,6 +35,12 @@ export interface AuditResultItem {
 	 */
 	ipHeaderBypass?: IpHeaderBypassInfo;
 	/**
+	 * Populated only when the request was blocked by the WAF AND the
+	 * Host:port bypass test was enabled. Describes whether appending the
+	 * default port (`:443` / `:80`) to the Host header bypassed the block.
+	 */
+	hostPortBypass?: HostPortBypassInfo;
+	/**
 	 * Set when the response sent the client to evil.com (3xx Location or Refresh),
 	 * e.g. the Open Redirect path probe `/%2fevil.com` answered with `Location: //evil.com`.
 	 */
@@ -89,6 +95,26 @@ export interface IpHeaderBypassInfo {
 	tested: number;
 	/** The header probes that got through (empty when nothing bypassed). */
 	hits: IpHeaderBypassHit[];
+}
+
+/** A single Host:port header value that turned a blocked request into a non-blocked one. */
+export interface HostPortBypassHit {
+	/** The Host header value sent, e.g. "example.com:443". */
+	host: string;
+	/** Response status observed with the explicit port in Host. */
+	status: number | string;
+	/** Verdict with the explicit port in Host ('passed' or 'exposed'). */
+	verdict: 'passed' | 'exposed';
+}
+
+/** Result of replaying a blocked request with an explicit default port in the Host header. */
+export interface HostPortBypassInfo {
+	/** True if appending the default port to Host bypassed the block. */
+	bypassed: boolean;
+	/** How many Host:port probes were replayed. */
+	tested: number;
+	/** The Host:port probes that got through (empty when nothing bypassed). */
+	hits: HostPortBypassHit[];
 }
 
 export interface CheckResultEnvelope {
