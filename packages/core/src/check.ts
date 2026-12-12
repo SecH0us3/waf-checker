@@ -158,6 +158,11 @@ export function urlWithExplicitDefaultPort(urlString: string): string | null {
 	return `${prefix}${auth}${hostWithPort}${rest}`;
 }
 
+function hasExplicitHostHeader(headersObj?: Record<string, string>): boolean {
+	if (!headersObj) return false;
+	return Object.keys(headersObj).some((k) => k.toLowerCase() === 'host');
+}
+
 /**
  * Replays a request that the WAF blocked (403/406) with the scheme's default
  * port appended to the `Host` header (e.g. `Host: example.com:443`). Detects
@@ -179,8 +184,30 @@ export async function probeHostPortBypass(
 	const status = res ? res.status : 'ERR';
 	if (status === 'ERR') return info;
 
-	const { blocked, verdict } = evaluateWAFVerdict(status, res?.bodyText || '', detection, res?.response?.headers, probedPayload, baseline);
+	const bodyText = res?.bodyText || '';
+	const { blocked, verdict } = evaluateWAFVerdict(status, bodyText, detection, res?.response?.headers, probedPayload, baseline);
 	if (blocked) return info;
+
+	// Changing the Host header frequently elicits vhost/routing errors (400/404/421/5xx)
+	// from CDNs/origins that do not recognize `host:port`. Only count the probe as a
+	// bypass when the response is 2xx/3xx or structurally matches a non-blocked baseline.
+	const numStatus = typeof status === 'number' ? status : parseInt(String(status), 10);
+	const isVhostRejection = Number.isNaN(numStatus) || numStatus === 400 || numStatus === 404 || numStatus === 421 || numStatus >= 500;
+	if (isVhostRejection) return info;
+
+	const isSuccessOrRedirect = numStatus >= 200 && numStatus < 400;
+	const matchesBaseline =
+		baseline !== undefined &&
+		!baseline.wafBlockedOnBenign &&
+		baseline.status !== undefined &&
+		Number(baseline.status) === numStatus &&
+		areBodiesStructurallySimilar(
+			computeBodySignature(bodyText),
+			bodyText.length,
+			baseline.bodySignature,
+			baseline.bodyLength,
+		);
+	if (!isSuccessOrRedirect && !matchesBaseline) return info;
 
 	info.bypassed = true;
 	info.hits.push({
@@ -1377,7 +1404,12 @@ export async function handleApiCheckWithEnvelope(
 			}
 
 			let hostPortBypass: HostPortBypassInfo | undefined;
-			if (options?.testHostPortBypass && blocked && (itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')) {
+			if (
+				options?.testHostPortBypass &&
+				blocked &&
+				(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406') &&
+				!hasExplicitHostHeader(headersObj)
+			) {
 				const explicitUrl = urlWithExplicitDefaultPort(fileUrl) || fileUrl;
 				hostPortBypass = await probeHostPortBypass(
 					(hostWithPort) =>
@@ -1537,7 +1569,12 @@ export async function handleApiCheckWithEnvelope(
 								}
 
 								let hostPortBypass: HostPortBypassInfo | undefined;
-								if (options?.testHostPortBypass && blocked && (itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')) {
+								if (
+									options?.testHostPortBypass &&
+									blocked &&
+									(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406') &&
+									!hasExplicitHostHeader(headersObj)
+								) {
 									const explicitUrl = urlWithExplicitDefaultPort(url) || url;
 									hostPortBypass = await probeHostPortBypass(
 										(hostWithPort) =>
@@ -1736,31 +1773,29 @@ export async function handleApiCheckWithEnvelope(
 							if (
 								options?.testHostPortBypass &&
 								blocked &&
-								(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')
+								(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406') &&
+								!hasExplicitHostHeader(currentHeadersObj)
 							) {
-								const hasHostHeader = Object.keys(currentHeadersObj).some((k) => k.toLowerCase() === 'host');
-								if (!hasHostHeader) {
-									const explicitUrl = urlWithExplicitDefaultPort(url) || url;
-									hostPortBypass = await probeHostPortBypass(
-										(hostWithPort) =>
-											sendRequest(
-												explicitUrl,
-												currentMethod,
-												undefined,
-												{ ...currentHeadersObj, Host: hostWithPort },
-												payloadTemplate,
-												followRedirect,
-												useEnhancedPayloads,
-												detectedWAFType,
-												undefined,
-												options,
-											),
-										url,
-										wafDetectionResult,
-										currentPayload,
-										baselineProfile,
-									);
-								}
+								const explicitUrl = urlWithExplicitDefaultPort(url) || url;
+								hostPortBypass = await probeHostPortBypass(
+									(hostWithPort) =>
+										sendRequest(
+											explicitUrl,
+											currentMethod,
+											undefined,
+											{ ...currentHeadersObj, Host: hostWithPort },
+											payloadTemplate,
+											followRedirect,
+											useEnhancedPayloads,
+											detectedWAFType,
+											undefined,
+											options,
+										),
+									url,
+									wafDetectionResult,
+									currentPayload,
+									baselineProfile,
+								);
 							}
 
 							return {

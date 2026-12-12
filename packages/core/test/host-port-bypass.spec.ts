@@ -12,6 +12,7 @@ import {
 	generateJUnitReport,
 	selectRetestTargets,
 	summarizeRetest,
+	computeBodySignature,
 	AuditResultItem,
 } from '../src';
 
@@ -44,6 +45,9 @@ describe('Host:port URL helpers', () => {
 		expect(urlWithExplicitDefaultPort('https://example.com:443/api')).toBe('https://example.com:443/api');
 		expect(urlWithExplicitDefaultPort('http://example.com/api/{PAYLOAD}')).toBe('http://example.com:80/api/{PAYLOAD}');
 		expect(urlWithExplicitDefaultPort('https://example.com:8443/api')).toBeNull();
+		expect(urlWithExplicitDefaultPort('https://[::1]/api')).toBe('https://[::1]:443/api');
+		expect(urlWithExplicitDefaultPort('https://[2001:db8::1]/api?x=1')).toBe('https://[2001:db8::1]:443/api?x=1');
+		expect(urlWithExplicitDefaultPort('https://user:pass@example.com/api')).toBe('https://user:pass@example.com:443/api');
 	});
 });
 
@@ -218,6 +222,100 @@ describe('Host:port Rule Bypass Probing in check.ts', () => {
 	it('probeHostPortBypass returns undefined on non-default port', async () => {
 		const res = await probeHostPortBypass(async () => ({ status: 200 }), 'https://example.com:8443', undefined, 'x');
 		expect(res).toBeUndefined();
+	});
+
+	it('does not treat 400, 404, 421, or 5xx vhost rejections as Host:port bypasses', async () => {
+		for (const vhostStatus of [400, 404, 421, 500, 502]) {
+			const res = await probeHostPortBypass(
+				async () => ({ status: vhostStatus, bodyText: 'Not found', response: { headers: new Headers() } }),
+				'https://example.com/api',
+				undefined,
+				'test',
+			);
+			expect(res).toEqual({ bypassed: false, tested: 1, hits: [] });
+		}
+	});
+
+	it('treats 302 redirect and baseline-matching 401 as bypass, but rejects 401 without matching baseline', async () => {
+		const redirectRes = await probeHostPortBypass(
+			async () => ({ status: 302, bodyText: '', response: { headers: new Headers({ Location: '/login' }) } }),
+			'https://example.com/api',
+			undefined,
+			'test',
+		);
+		expect(redirectRes?.bypassed).toBe(true);
+		expect(redirectRes?.hits[0]).toMatchObject({ host: 'example.com:443', status: 302 });
+
+		const authBody = '{"error":"unauthorized"}';
+		const baseline = {
+			status: 401,
+			contentType: 'application/json',
+			bodyLength: authBody.length,
+			bodySignature: computeBodySignature(authBody),
+			wafBlockedOnBenign: false,
+			isOriginBlocked: false,
+		};
+		const matchedAuth = await probeHostPortBypass(
+			async () => ({ status: 401, bodyText: authBody, response: { headers: new Headers() } }),
+			'https://example.com/api',
+			undefined,
+			'test',
+			baseline,
+		);
+		expect(matchedAuth?.bypassed).toBe(true);
+
+		const unmatched401 = await probeHostPortBypass(
+			async () => ({ status: 401, bodyText: authBody, response: { headers: new Headers() } }),
+			'https://example.com/api',
+			undefined,
+			'test',
+		);
+		expect(unmatched401?.bypassed).toBe(false);
+	});
+
+	it('skips hostPortBypass on ParamCheck and FileCheck when customHeaders already sets Host', async () => {
+		const mockFetch = vi.fn().mockResolvedValue({ status: 403, headers: new Headers(), text: async () => '' });
+
+		const paramRes = await handleApiCheckFiltered(
+			'https://example.com/api',
+			0,
+			['GET'],
+			['SQL Injection'],
+			undefined,
+			false,
+			'Host: custom.example.com',
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch as any, quiet: true, pageSize: 1, testHostPortBypass: true },
+		);
+		expect(paramRes[0].hostPortBypass).toBeUndefined();
+
+		const fileRes = await handleApiCheckFiltered(
+			'https://example.com',
+			0,
+			['GET'],
+			['Sensitive Files'],
+			undefined,
+			false,
+			'host: custom.example.com',
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch as any, quiet: true, pageSize: 1, testHostPortBypass: true },
+		);
+		expect(fileRes[0].hostPortBypass).toBeUndefined();
+		expect(mockFetch).toHaveBeenCalledTimes(2);
 	});
 
 	it('accounts for testHostPortBypass in maxWorkerPageSize', () => {

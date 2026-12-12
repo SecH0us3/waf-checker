@@ -163,6 +163,9 @@ function undici(): typeof import('undici') {
 	return (undiciModule ??= nodeRequire('undici') as typeof import('undici'));
 }
 
+const MAX_EXPLICIT_HOST_BODY_BYTES = 5 * 1024 * 1024;
+const EXPLICIT_HOST_TIMEOUT_MS = 15_000;
+
 function decompressExplicitHostBody(
 	rawBuf: Buffer,
 	encodingHeader: string | string[] | undefined,
@@ -264,8 +267,14 @@ async function fetchWithExplicitHost(url: string, init: RequestInit | undefined,
 		const transport = isHttps ? https : http;
 		const req = transport.request(requestOptions, (res) => {
 			const chunks: Buffer[] = [];
+			let totalBytes = 0;
 			res.on('data', (chunk: Buffer | string) => {
-				chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk);
+				if (totalBytes >= MAX_EXPLICIT_HOST_BODY_BYTES) return;
+				const buf = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+				const remaining = MAX_EXPLICIT_HOST_BODY_BYTES - totalBytes;
+				const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
+				chunks.push(slice);
+				totalBytes += slice.byteLength;
 			});
 			res.on('end', () => {
 				if (settled) return;
@@ -310,6 +319,12 @@ async function fetchWithExplicitHost(url: string, init: RequestInit | undefined,
 		};
 		signal?.addEventListener('abort', onAbort, { once: true });
 
+		req.setTimeout(EXPLICIT_HOST_TIMEOUT_MS, () => {
+			const timeoutErr = Object.assign(new Error(`Request timed out after ${EXPLICIT_HOST_TIMEOUT_MS}ms`), { name: 'AbortError' });
+			req.destroy(timeoutErr);
+			fail(timeoutErr);
+		});
+
 		req.on('error', fail);
 		if (bodyBuf !== undefined) req.write(bodyBuf);
 		req.end();
@@ -335,6 +350,9 @@ export function getFetch(opts: FetchOptions = {}): typeof fetch {
 					new Headers(init!.headers).forEach((v, k) => {
 						reqHeaders[k.toLowerCase() === 'host' ? 'Host' : k] = v;
 					});
+					if (!Object.keys(reqHeaders).some((k) => k.toLowerCase() === 'user-agent')) {
+						reqHeaders['User-Agent'] = 'node';
+					}
 					const body =
 						init?.body instanceof URLSearchParams
 							? init.body.toString()
@@ -363,7 +381,23 @@ export function getFetch(opts: FetchOptions = {}): typeof fetch {
 					if (noBodyStatus) {
 						await uRes.body.dump();
 					} else {
-						buf = new Uint8Array(await uRes.body.arrayBuffer());
+						const rawChunks: Buffer[] = [];
+						let totalBytes = 0;
+						for await (const chunk of uRes.body) {
+							if (totalBytes >= MAX_EXPLICIT_HOST_BODY_BYTES) continue;
+							const b = typeof chunk === 'string' ? Buffer.from(chunk) : Buffer.from(chunk);
+							const remaining = MAX_EXPLICIT_HOST_BODY_BYTES - totalBytes;
+							const slice = b.byteLength > remaining ? b.subarray(0, remaining) : b;
+							rawChunks.push(slice);
+							totalBytes += slice.byteLength;
+						}
+						const rawBuf = Buffer.concat(rawChunks);
+						const { body: decompressedBody, decompressed } = decompressExplicitHostBody(rawBuf, uRes.headers['content-encoding']);
+						buf = new Uint8Array(decompressedBody);
+						if (decompressed) {
+							resHeaders.delete('content-encoding');
+							resHeaders.delete('content-length');
+						}
 					}
 					return new Response(buf, { status: uRes.statusCode, headers: resHeaders });
 				}
