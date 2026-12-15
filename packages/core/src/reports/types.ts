@@ -41,6 +41,15 @@ export interface AuditResultItem {
 	 */
 	hostPortBypass?: HostPortBypassInfo;
 	/**
+	 * Populated only when the request was blocked by the WAF AND the
+	 * trailing-dot Host bypass test was enabled. Describes whether appending a
+	 * trailing dot to the domain (FQDN form, e.g. `example.com.`) bypassed the
+	 * block. Unlike the Host:port test, the dot is placed in the request URL's
+	 * hostname, so the Host header and TLS SNI change at the wire level on both
+	 * the Worker and the CLI.
+	 */
+	hostDotBypass?: HostDotBypassInfo;
+	/**
 	 * Set when the response sent the client to evil.com (3xx Location or Refresh),
 	 * e.g. the Open Redirect path probe `/%2fevil.com` answered with `Location: //evil.com`.
 	 */
@@ -115,6 +124,26 @@ export interface HostPortBypassInfo {
 	tested: number;
 	/** The Host:port probes that got through (empty when nothing bypassed). */
 	hits: HostPortBypassHit[];
+}
+
+/** A single trailing-dot host value that turned a blocked request into a non-blocked one. */
+export interface HostDotBypassHit {
+	/** The trailing-dot host sent, e.g. "example.com.". */
+	host: string;
+	/** Response status observed with the trailing dot in the host. */
+	status: number | string;
+	/** Verdict with the trailing dot in the host ('passed' or 'exposed'). */
+	verdict: 'passed' | 'exposed';
+}
+
+/** Result of replaying a blocked request with a trailing dot appended to the domain (FQDN form). */
+export interface HostDotBypassInfo {
+	/** True if appending a trailing dot to the domain bypassed the block. */
+	bypassed: boolean;
+	/** How many trailing-dot probes were replayed. */
+	tested: number;
+	/** The trailing-dot probes that got through (empty when nothing bypassed). */
+	hits: HostDotBypassHit[];
 }
 
 export interface CheckResultEnvelope {

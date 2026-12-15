@@ -73,6 +73,7 @@ export function generateMarkdownReport(
 	const uaBypassItems = results.filter((r) => r.userAgentBypass?.bypassed);
 	const ipBypassItems = results.filter((r) => r.ipHeaderBypass?.bypassed);
 	const hostPortBypassItems = results.filter((r) => r.hostPortBypass?.bypassed);
+	const hostDotBypassItems = results.filter((r) => r.hostDotBypass?.bypassed);
 
 	// Status badge
 	const scoreEmoji = protectionScore >= 90 ? '🟢' : protectionScore >= 70 ? '🟡' : '🔴';
@@ -164,9 +165,9 @@ export function generateMarkdownReport(
 		lines.push(`No attack payloads yielded active 200 OK responses.`);
 	}
 
-	if (uaBypassItems.length > 0 || ipBypassItems.length > 0) {
+	if (uaBypassItems.length > 0 || ipBypassItems.length > 0 || hostPortBypassItems.length > 0 || hostDotBypassItems.length > 0) {
 		lines.push(``);
-		lines.push(`### 🕵️ Allow-List Bypasses (User-Agent / Trusted IP Headers)`);
+		lines.push(`### 🕵️ Allow-List Bypasses (User-Agent / Trusted IP Headers / Host)`);
 		lines.push(``);
 		if (uaBypassItems.length > 0) {
 			lines.push(`- **User-Agent Bypasses (${uaBypassItems.length}):** Blocked normally, but reached origin when spoofing trusted crawler User-Agents.`);
@@ -176,6 +177,9 @@ export function generateMarkdownReport(
 		}
 		if (hostPortBypassItems.length > 0) {
 			lines.push(`- **Host:port Rule Bypasses (${hostPortBypassItems.length}):** Blocked normally, but reached origin when appending the explicit default port to the \`Host\` header (e.g. \`Host: example.com:443\`).`);
+		}
+		if (hostDotBypassItems.length > 0) {
+			lines.push(`- **Trailing-dot Host Rule Bypasses (${hostDotBypassItems.length}):** Blocked normally, but reached origin when appending a trailing dot to the domain (FQDN form, e.g. \`example.com.\`).`);
 		}
 	}
 

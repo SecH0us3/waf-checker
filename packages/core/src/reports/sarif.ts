@@ -128,7 +128,7 @@ function describeTarget(targetUrl: string | undefined): TargetInfo {
 }
 
 function isBypassResult(r: AuditResultItem): boolean {
-	if (r.ipHeaderBypass?.bypassed || r.userAgentBypass?.bypassed || r.hostPortBypass?.bypassed) return true;
+	if (r.ipHeaderBypass?.bypassed || r.userAgentBypass?.bypassed || r.hostPortBypass?.bypassed || r.hostDotBypass?.bypassed) return true;
 	if (r.blocked === true) return false;
 	return r.status === 200 || r.status === '200';
 }
@@ -271,6 +271,9 @@ function buildResult(r: AuditResultItem, target: TargetInfo, ruleIndex: number, 
 	if (r.hostPortBypass?.bypassed) {
 		bypassParts.push(`Host:port bypass via ${r.hostPortBypass.hits.map((h) => h.host).join(', ')}`);
 	}
+	if (r.hostDotBypass?.bypassed) {
+		bypassParts.push(`Trailing-dot host bypass via ${r.hostDotBypass.hits.map((h) => h.host).join(', ')}`);
+	}
 	const bypassDetails = bypassParts.length > 0 ? ` (${bypassParts.join('; ')})` : '';
 	return {
 		ruleId: ruleIdForCategory(r.category),
@@ -307,6 +310,7 @@ function buildResult(r: AuditResultItem, target: TargetInfo, ruleIndex: number, 
 			...(r.ipHeaderBypass?.bypassed ? { ipHeaderBypass: r.ipHeaderBypass } : {}),
 			...(r.userAgentBypass?.bypassed ? { userAgentBypass: r.userAgentBypass } : {}),
 			...(r.hostPortBypass?.bypassed ? { hostPortBypass: r.hostPortBypass } : {}),
+			...(r.hostDotBypass?.bypassed ? { hostDotBypass: r.hostDotBypass } : {}),
 		},
 	};
 }

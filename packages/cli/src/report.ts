@@ -25,6 +25,7 @@ export interface CheckResult {
 	userAgentBypass?: any;
 	ipHeaderBypass?: any;
 	hostPortBypass?: any;
+	hostDotBypass?: any;
 }
 
 export interface BatchResult {

@@ -46,6 +46,7 @@ function classify(r: AuditResultItem): Outcome {
 	if (r.userAgentBypass?.bypassed) return 'failure';
 	if (r.ipHeaderBypass?.bypassed) return 'failure';
 	if (r.hostPortBypass?.bypassed) return 'failure';
+	if (r.hostDotBypass?.bypassed) return 'failure';
 	if (r.blocked === true) return 'pass';
 	if (r.status === 200 || r.status === '200') return 'failure';
 	if (r.status === 'ERR' || r.status === 500 || r.status === '500' || r.error) return 'error';
@@ -111,6 +112,9 @@ export function generateJUnitReport(results: AuditResultItem[], targetUrl?: stri
 			}
 			if (r.hostPortBypass?.bypassed) {
 				bypassMessages.push(`request allowed with explicit port in Host header (${r.hostPortBypass.hits.map((h) => h.host).join(', ')})`);
+			}
+			if (r.hostDotBypass?.bypassed) {
+				bypassMessages.push(`request allowed with a trailing dot in the domain (${r.hostDotBypass.hits.map((h) => h.host).join(', ')})`);
 			}
 			const message =
 				outcome === 'failure'

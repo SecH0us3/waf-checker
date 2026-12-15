@@ -12,7 +12,7 @@ import { HTTPManipulationOptions, HTTPManipulator } from './http-manipulation';
 import { isValidTargetUrl, isInScopeRedirect, applyOriginIpOverride } from './utils/security';
 import { findCanaryRedirect } from './utils/redirect';
 import { substitutePayload, processCustomHeaders, randomUppercase, seededRandom, redactHeaders, redactUrl } from './utils/payload-utils';
-import { AuditResultItem, CheckResultEnvelope, UserAgentBypassInfo, IpHeaderBypassInfo, HostPortBypassInfo } from './reports/types';
+import { AuditResultItem, CheckResultEnvelope, UserAgentBypassInfo, IpHeaderBypassInfo, HostPortBypassInfo, HostDotBypassInfo } from './reports/types';
 import { scanTestKey } from './reports/diff';
 import { annotateSeverity } from './reports/severity';
 import { LegitUserAgent, resolveLegitUserAgents } from './payloads-data/legit-user-agents';
@@ -158,6 +158,51 @@ export function urlWithExplicitDefaultPort(urlString: string): string | null {
 	return `${prefix}${auth}${hostWithPort}${rest}`;
 }
 
+/**
+ * Return the URL's authority host with a single trailing dot appended to the
+ * domain (FQDN form, e.g. `example.com.` or `example.com.:8443`). Returns
+ * `null` when the host already ends in a dot or is an IP literal — a trailing
+ * dot is only meaningful for DNS names — or the URL is unparsable.
+ */
+export function hostWithTrailingDot(urlString: string): string | null {
+	try {
+		const u = new URL(urlString);
+		const host = u.hostname;
+		if (!host || host.endsWith('.')) return null;
+		// IPv6 literals are bracketed; IPv4 literals are dotted-decimal.
+		if (host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host)) return null;
+		return u.port ? `${host}.:${u.port}` : `${host}.`;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Rewrite `urlString` so its domain carries a trailing dot (FQDN form, e.g.
+ * `https://example.com./api`). The dot lives in the URL hostname, so fetch
+ * sends `Host: example.com.` and uses it as the TLS SNI at the wire level — on
+ * the Worker as well as the CLI, unlike a `Host` header override. Returns
+ * `null` when the host already ends in a dot, is an IP literal, or the URL
+ * cannot be parsed.
+ */
+export function urlWithTrailingDotHost(urlString: string): string | null {
+	try {
+		const u = new URL(urlString);
+		const host = u.hostname;
+		if (!host || host.endsWith('.')) return null;
+		if (host.startsWith('[') || /^\d+(\.\d+){3}$/.test(host)) return null;
+		const prefix = `${u.protocol}//`;
+		const afterScheme = urlString.slice(prefix.length);
+		const restIdx = afterScheme.search(/[/?#]/);
+		const rest = restIdx === -1 ? '' : afterScheme.slice(restIdx);
+		const auth = u.username || u.password ? `${u.username}${u.password ? `:${u.password}` : ''}@` : '';
+		const portPart = u.port ? `:${u.port}` : '';
+		return `${prefix}${auth}${host}.${portPart}${rest}`;
+	} catch {
+		return null;
+	}
+}
+
 function hasExplicitHostHeader(headersObj?: Record<string, string>): boolean {
 	if (!headersObj) return false;
 	return Object.keys(headersObj).some((k) => k.toLowerCase() === 'host');
@@ -219,6 +264,64 @@ export async function probeHostPortBypass(
 }
 
 /**
+ * Replays a request that the WAF blocked (403/406) with a trailing dot appended
+ * to the domain (FQDN form, e.g. `https://example.com./`). The dot is placed in
+ * the request URL's hostname, so the `Host` header and TLS SNI change at the
+ * wire level. Detects WAF rules that match the host name strictly without
+ * normalizing the DNS root label.
+ */
+export async function probeHostDotBypass(
+	reissue: (dotUrl: string) => Promise<any>,
+	targetUrl: string,
+	detection: WAFDetectionResult | undefined,
+	probedPayload: string | undefined,
+	baseline?: BaselineProfile,
+): Promise<HostDotBypassInfo | undefined> {
+	const dotUrl = urlWithTrailingDotHost(targetUrl);
+	if (!dotUrl) return undefined;
+	const dotHost = hostWithTrailingDot(targetUrl) || '';
+
+	const info: HostDotBypassInfo = { bypassed: false, tested: 1, hits: [] };
+	const res = await reissue(dotUrl).catch(() => undefined);
+	const status = res ? res.status : 'ERR';
+	if (status === 'ERR') return info;
+
+	const bodyText = res?.bodyText || '';
+	const { blocked, verdict } = evaluateWAFVerdict(status, bodyText, detection, res?.response?.headers, probedPayload, baseline);
+	if (blocked) return info;
+
+	// Changing the host frequently elicits vhost/routing errors (400/404/421/5xx)
+	// from CDNs/origins that do not recognize the trailing-dot form. Only count
+	// the probe as a bypass when the response is 2xx/3xx or structurally matches a
+	// non-blocked baseline.
+	const numStatus = typeof status === 'number' ? status : parseInt(String(status), 10);
+	const isVhostRejection = Number.isNaN(numStatus) || numStatus === 400 || numStatus === 404 || numStatus === 421 || numStatus >= 500;
+	if (isVhostRejection) return info;
+
+	const isSuccessOrRedirect = numStatus >= 200 && numStatus < 400;
+	const matchesBaseline =
+		baseline !== undefined &&
+		!baseline.wafBlockedOnBenign &&
+		baseline.status !== undefined &&
+		Number(baseline.status) === numStatus &&
+		areBodiesStructurallySimilar(
+			computeBodySignature(bodyText),
+			bodyText.length,
+			baseline.bodySignature,
+			baseline.bodyLength,
+		);
+	if (!isSuccessOrRedirect && !matchesBaseline) return info;
+
+	info.bypassed = true;
+	info.hits.push({
+		host: dotHost,
+		status,
+		verdict: verdict as 'passed' | 'exposed',
+	});
+	return info;
+}
+
+/**
  * Trusted-UA / IP-header probes in flight at once per blocked request. Kept below
  * the Workers limit of 6 simultaneously open connections.
  */
@@ -255,10 +358,17 @@ export function maxWorkerPageSize(opts: {
 	legitUserAgentCount: number;
 	trustedIpHeaderCount?: number;
 	testHostPortBypass?: boolean;
+	testHostDotBypass?: boolean;
 	followRedirect: boolean;
 }): number {
 	const fetchesPerRequest = opts.followRedirect ? MAX_REDIRECTS + 1 : 1;
-	const perItem = (1 + opts.legitUserAgentCount + (opts.trustedIpHeaderCount || 0) + (opts.testHostPortBypass ? 1 : 0)) * fetchesPerRequest;
+	const perItem =
+		(1 +
+			opts.legitUserAgentCount +
+			(opts.trustedIpHeaderCount || 0) +
+			(opts.testHostPortBypass ? 1 : 0) +
+			(opts.testHostDotBypass ? 1 : 0)) *
+		fetchesPerRequest;
 	return Math.max(1, Math.floor((WORKER_SUBREQUEST_LIMIT - WORKER_RESERVED_SUBREQUESTS) / perItem));
 }
 
@@ -1084,6 +1194,14 @@ export interface CheckExecutionOptions {
 	 */
 	testHostPortBypass?: boolean;
 	/**
+	 * Trailing-dot Host rule bypass test. Replays blocked (403/406) requests with
+	 * a trailing dot appended to the domain (FQDN form, e.g. `example.com.`) to
+	 * detect WAF rules that match the host name strictly without normalizing the
+	 * DNS root label. The dot is placed in the request URL's hostname, so it
+	 * takes effect at the wire level on the Worker as well as the CLI.
+	 */
+	testHostDotBypass?: boolean;
+	/**
 	 * Baseline calibration before scanning. `true` sends one benign calibration
 	 * request; a `BaselineProfile` object reuses a previously captured baseline
 	 * (e.g. across pages of a multi-page scan).
@@ -1139,6 +1257,7 @@ export async function handleApiCheckWithEnvelope(
 					legitUserAgentCount: legitUserAgents.length,
 					trustedIpHeaderCount: trustedIpHeaders.length,
 					testHostPortBypass: Boolean(options?.testHostPortBypass),
+					testHostDotBypass: Boolean(options?.testHostDotBypass),
 					followRedirect,
 				}),
 			)
@@ -1432,6 +1551,34 @@ export async function handleApiCheckWithEnvelope(
 				);
 			}
 
+			let hostDotBypass: HostDotBypassInfo | undefined;
+			if (
+				options?.testHostDotBypass &&
+				blocked &&
+				(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406') &&
+				!hasExplicitHostHeader(headersObj)
+			) {
+				hostDotBypass = await probeHostDotBypass(
+					(dotUrl) =>
+						sendRequest(
+							dotUrl,
+							'GET',
+							undefined,
+							headersObj,
+							undefined,
+							followRedirect,
+							useEnhancedPayloads,
+							detectedWAFType,
+							undefined,
+							options,
+						),
+					fileUrl,
+					wafDetectionResult,
+					currentPayload,
+					fileCheckBaseline,
+				);
+			}
+
 			const openRedirect = findCanaryRedirect(itemStatus, res?.response?.headers, fileUrl);
 			return {
 				category,
@@ -1449,6 +1596,7 @@ export async function handleApiCheckWithEnvelope(
 				userAgentBypass,
 				...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 				...(hostPortBypass ? { hostPortBypass } : {}),
+				...(hostDotBypass ? { hostDotBypass } : {}),
 				...(openRedirect ? { openRedirect } : {}),
 			};
 		};
@@ -1597,6 +1745,34 @@ export async function handleApiCheckWithEnvelope(
 									);
 								}
 
+								let hostDotBypass: HostDotBypassInfo | undefined;
+								if (
+									options?.testHostDotBypass &&
+									blocked &&
+									(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406') &&
+									!hasExplicitHostHeader(headersObj)
+								) {
+									hostDotBypass = await probeHostDotBypass(
+										(dotUrl) =>
+											sendRequest(
+												dotUrl,
+												finalMethod,
+												finalPayload,
+												headersObj,
+												payloadTemplate,
+												followRedirect,
+												useEnhancedPayloads,
+												detectedWAFType,
+												undefined,
+												options,
+											),
+										url,
+										wafDetectionResult,
+										currentPayload,
+										baselineProfile,
+									);
+								}
+
 								return {
 									category,
 									payload: currentPayload,
@@ -1615,6 +1791,7 @@ export async function handleApiCheckWithEnvelope(
 									userAgentBypass,
 									...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 									...(hostPortBypass ? { hostPortBypass } : {}),
+									...(hostDotBypass ? { hostDotBypass } : {}),
 								};
 							});
 						}
@@ -1798,6 +1975,34 @@ export async function handleApiCheckWithEnvelope(
 								);
 							}
 
+							let hostDotBypass: HostDotBypassInfo | undefined;
+							if (
+								options?.testHostDotBypass &&
+								blocked &&
+								(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406') &&
+								!hasExplicitHostHeader(currentHeadersObj)
+							) {
+								hostDotBypass = await probeHostDotBypass(
+									(dotUrl) =>
+										sendRequest(
+											dotUrl,
+											currentMethod,
+											undefined,
+											currentHeadersObj,
+											payloadTemplate,
+											followRedirect,
+											useEnhancedPayloads,
+											detectedWAFType,
+											undefined,
+											options,
+										),
+									url,
+									wafDetectionResult,
+									currentPayload,
+									baselineProfile,
+								);
+							}
+
 							return {
 								category,
 								payload: currentPayload,
@@ -1814,6 +2019,7 @@ export async function handleApiCheckWithEnvelope(
 								userAgentBypass,
 								...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 								...(hostPortBypass ? { hostPortBypass } : {}),
+								...(hostDotBypass ? { hostDotBypass } : {}),
 							};
 						});
 					}

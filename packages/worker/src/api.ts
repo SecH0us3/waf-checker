@@ -234,6 +234,7 @@ export default {
 			const spoofUserAgents = urlObj.searchParams.get('spoofUserAgent') === '1';
 			const spoofIpHeaders = urlObj.searchParams.get('spoofIpHeaders') === '1';
 			const testHostPortBypass = urlObj.searchParams.get('testHostPortBypass') === '1';
+			const testHostDotBypass = urlObj.searchParams.get('testHostDotBypass') === '1';
 			const calibrateBaselineParam = urlObj.searchParams.get('calibrateBaseline') === '1';
 			const calibrateBaseline = bodyBaseline || calibrateBaselineParam;
 			const concurrencyParam = urlObj.searchParams.get('concurrency');
@@ -283,6 +284,7 @@ export default {
 					spoofUserAgents,
 					spoofIpHeaders,
 					testHostPortBypass,
+					testHostDotBypass,
 					calibrateBaseline,
 					concurrency,
 					originIpOverride,

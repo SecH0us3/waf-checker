@@ -208,6 +208,11 @@ function renderSummary(results, falsePositiveMode = false) {
 			const percent = totalRequests ? (hostPortBypassCount / totalRequests) * 100 : 0;
 			html += `<div class='d-flex align-items-left mb-1'><div class='min-width-112'><label><input type='checkbox' id='hostPortBypassFilter' class='host-port-bypass-filter-checkbox checkbox-align' checked> <b title='Requests blocked normally that reached the origin when appending the explicit default port to Host (e.g. example.com:443)'>🔌 Host:port bypass</b></label></div><div class='status-bar status-bar-bypass' style='width:${percent.toFixed(2)}%;'>${hostPortBypassCount}</div></div>`;
 		}
+		const hostDotBypassCount = results.filter((r) => r.hostDotBypass && r.hostDotBypass.bypassed).length;
+		if (hostDotBypassCount > 0) {
+			const percent = totalRequests ? (hostDotBypassCount / totalRequests) * 100 : 0;
+			html += `<div class='d-flex align-items-left mb-1'><div class='min-width-112'><label><input type='checkbox' id='hostDotBypassFilter' class='host-dot-bypass-filter-checkbox checkbox-align' checked> <b title='Requests blocked normally that reached the origin when appending a trailing dot to the domain (e.g. example.com.)'>🔵 Host-dot bypass</b></label></div><div class='status-bar status-bar-bypass' style='width:${percent.toFixed(2)}%;'>${hostDotBypassCount}</div></div>`;
+		}
 	}
 	html += `</div>`;
 	return html;
@@ -342,6 +347,22 @@ function renderReport(results, falsePositiveMode = false) {
       </div>
     </div>`;
 		}
+
+		const hostDotBypasses = results.filter((r) => r.hostDotBypass && r.hostDotBypass.bypassed);
+		if (hostDotBypasses.length > 0) {
+			const hostSet = new Set();
+			hostDotBypasses.forEach((r) => (r.hostDotBypass.hits || []).forEach((h) => hostSet.add(h.host)));
+			const hosts = Array.from(hostSet).slice(0, 5).map((n) => escapeHtml(n)).join(', ');
+			const moreHosts = hostSet.size > 5 ? `, +${hostSet.size - 5}` : '';
+			html += `<div class="alert alert-danger d-flex align-items-start gap-2 mb-3" role="alert">
+      <span style="font-size:1.4rem;line-height:1;">🔵</span>
+      <div>
+        <strong>Trailing-Dot Host Rule Bypass Detected (${hostDotBypasses.length})</strong>
+        <div class="small mt-1">${hostDotBypasses.length} attack request(s) were blocked normally, but reached the origin when appending a trailing dot to the domain (${hosts}${moreHosts}). The WAF rule is matching the raw host name strictly without normalizing the DNS root label (<code>example.com.</code> resolves the same as <code>example.com</code>).</div>
+        <div class="small mt-1"><b>Remediation:</b> normalize the <code>Host</code> header (strip a trailing dot / FQDN root label) in WAF rules before evaluating conditions.</div>
+      </div>
+    </div>`;
+		}
 	}
 
 	// Open redirect: the target sent the client to evil.com (e.g. /%2fevil.com -> //evil.com).
@@ -467,6 +488,20 @@ function renderReport(results, falsePositiveMode = false) {
 			hostPortBadge = `<span class="badge bg-danger ms-2" title="${title}">🔌 Host:port bypass via ${shown}${extra}</span>`;
 			hostPortAttr = " data-host-port-bypass='1'";
 		}
+		let hostDotBadge = '';
+		let hostDotAttr = '';
+		if (r.hostDotBypass && r.hostDotBypass.bypassed) {
+			const hits = r.hostDotBypass.hits || [];
+			const hosts = hits.map((h) => h.host);
+			const shown = hosts.slice(0, 2).map((n) => escapeHtml(n)).join(', ');
+			const extra = hosts.length > 2 ? ` (+${hosts.length - 2})` : '';
+			const originStatus = hits.length ? hits[0].status : '';
+			const title =
+				`Blocked normally, but reached the origin (status ${originStatus}) ` +
+				`when appending a trailing dot to the domain: ${escapeHtml(hosts.join(', '))}.`;
+			hostDotBadge = `<span class="badge bg-danger ms-2" title="${title}">🔵 Host-dot bypass via ${shown}${extra}</span>`;
+			hostDotAttr = " data-host-dot-bypass='1'";
+		}
 		let baselineBadge = '';
 		if (r.baselineNote === 'origin_blocked') {
 			baselineBadge = `<span class="badge bg-warning text-dark ms-2" title="Matches benign baseline 403/406 response — likely origin authentication/RBAC rather than WAF block">⚠️ Origin 403</span>`;
@@ -486,14 +521,14 @@ function renderReport(results, falsePositiveMode = false) {
 		if (r.verdict === 'challenge') {
 			challengeBadge = `<span class="badge bg-info text-dark ms-2" title="Bot-management challenge (CAPTCHA/JS interstitial): the automated request was stopped, but the mitigation is challenge-based and bypassable with a real browser or a CAPTCHA solver.">🧩 Challenge</span>`;
 		}
-		const rowClass = uaBadge || ipBadge || hostPortBadge || redirectBadge ? ' class="ua-bypass-row"' : '';
+		const rowClass = uaBadge || ipBadge || hostPortBadge || hostDotBadge || redirectBadge ? ' class="ua-bypass-row"' : '';
 		html +=
-			`<tr data-status='${escapeHtml(String(r.status))}'${uaAttr}${ipAttr}${hostPortAttr}${rowClass}>` +
+			`<tr data-status='${escapeHtml(String(r.status))}'${uaAttr}${ipAttr}${hostPortAttr}${hostDotAttr}${rowClass}>` +
 			`<td data-label='Category'>${escapeHtml(String(r.category ?? ''))}</td>` +
 			`<td class='text-center' data-label='Method'>${escapeHtml(String(r.method ?? ''))}</td>` +
 			`<td class='${status_class} text-center' data-label='Status'>${escapeHtml(String(r.status ?? ''))}</td>` +
 			`<td class='text-center' data-label='Response Time'>${escapeHtml(String(responseTime))}ms</td>` +
-			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${redirectBadge}${challengeBadge}${baselineBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
+			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${hostDotBadge}${redirectBadge}${challengeBadge}${baselineBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
 			`</tr>`;
 	}
 	html += `</tbody></table>`;
@@ -808,6 +843,10 @@ async function fetchResults() {
 	const spoofIpHeaders = spoofIpHeadersEl ? spoofIpHeadersEl.checked : true;
 	const testHostPortBypassEl = document.getElementById('testHostPortBypass');
 	const testHostPortBypass = testHostPortBypassEl ? testHostPortBypassEl.checked : false;
+	// Trailing-dot Host bypass test (off by default). Replays blocked (403/406)
+	// requests with a trailing dot appended to the domain (FQDN form).
+	const testHostDotBypassEl = document.getElementById('testHostDotBypass');
+	const testHostDotBypass = testHostDotBypassEl ? testHostDotBypassEl.checked : false;
 	// Baseline Calibration (on by default). Captures benign baseline before scanning.
 	const calibrateBaselineEl = document.getElementById('calibrateBaseline');
 	const calibrateBaseline = calibrateBaselineEl ? calibrateBaselineEl.checked : true;
@@ -829,6 +868,7 @@ async function fetchResults() {
 	safeStorage.setItem('wafchecker_spoofUserAgent', spoofUserAgent ? '1' : '0');
 	safeStorage.setItem('wafchecker_spoofIpHeaders', spoofIpHeaders ? '1' : '0');
 	safeStorage.setItem('wafchecker_testHostPortBypass', testHostPortBypass ? '1' : '0');
+	safeStorage.setItem('wafchecker_testHostDotBypass', testHostDotBypass ? '1' : '0');
 	safeStorage.setItem('wafchecker_calibrateBaseline', calibrateBaseline ? '1' : '0');
 
 	// --- Get template and headers ---
@@ -914,8 +954,9 @@ async function fetchResults() {
 				spoofUserAgent: spoofUserAgent ? '1' : '0',
 				spoofIpHeaders: spoofIpHeaders ? '1' : '0',
 				testHostPortBypass: testHostPortBypass ? '1' : '0',
+				testHostDotBypass: testHostDotBypass ? '1' : '0',
 				calibrateBaseline: calibrateBaseline ? '1' : '0',
-				concurrency: spoofUserAgent || spoofIpHeaders || testHostPortBypass ? '2' : '4',
+				concurrency: spoofUserAgent || spoofIpHeaders || testHostPortBypass || testHostDotBypass ? '2' : '4',
 				detectedWAF: detectedWAFType || '',
 				...(originIp ? { originIp } : {}),
 			});
@@ -1949,6 +1990,15 @@ function restoreStateFromLocalStorage() {
 		}
 	}
 
+	// Trailing-dot Host bypass test (defaults to off when never set)
+	const testHostDotBypass = safeStorage.getItem('wafchecker_testHostDotBypass');
+	if (testHostDotBypass !== null) {
+		const el = document.getElementById('testHostDotBypass');
+		if (el) {
+			el.checked = testHostDotBypass === '1';
+		}
+	}
+
 	// Baseline Calibration (defaults to on when never set)
 	const calibrateBaseline = safeStorage.getItem('wafchecker_calibrateBaseline');
 	if (calibrateBaseline !== null) {
@@ -2457,8 +2507,8 @@ function initApp() {
 				}
 				filterResultsTableByStatus();
 			}
-			// UA-bypass, IP-bypass, or Host:port-bypass filter toggle
-			if (target && (target.classList.contains('ua-bypass-filter-checkbox') || target.classList.contains('ip-bypass-filter-checkbox') || target.classList.contains('host-port-bypass-filter-checkbox'))) {
+			// UA-bypass, IP-bypass, Host:port-bypass, or Host-dot-bypass filter toggle
+			if (target && (target.classList.contains('ua-bypass-filter-checkbox') || target.classList.contains('ip-bypass-filter-checkbox') || target.classList.contains('host-port-bypass-filter-checkbox') || target.classList.contains('host-dot-bypass-filter-checkbox'))) {
 				filterResultsTableByStatus();
 			}
 		});
@@ -2487,6 +2537,8 @@ function filterResultsTableByStatus() {
 	const ipFilterOn = !ipFilter || ipFilter.checked;
 	const hostPortFilter = document.getElementById('hostPortBypassFilter');
 	const hostPortFilterOn = !hostPortFilter || hostPortFilter.checked;
+	const hostDotFilter = document.getElementById('hostDotBypassFilter');
+	const hostDotFilterOn = !hostDotFilter || hostDotFilter.checked;
 	const searchEl = document.getElementById('resultsSearch');
 	const term = (searchEl?.value || '').trim().toLowerCase();
 
@@ -2497,7 +2549,8 @@ function filterResultsTableByStatus() {
 		const isUaBypass = row.getAttribute('data-ua-bypass') === '1';
 		const isIpBypass = row.getAttribute('data-ip-bypass') === '1';
 		const isHostPortBypass = row.getAttribute('data-host-port-bypass') === '1';
-		const passesStatus = statusVisible || (isUaBypass && uaFilterOn) || (isIpBypass && ipFilterOn) || (isHostPortBypass && hostPortFilterOn);
+		const isHostDotBypass = row.getAttribute('data-host-dot-bypass') === '1';
+		const passesStatus = statusVisible || (isUaBypass && uaFilterOn) || (isIpBypass && ipFilterOn) || (isHostPortBypass && hostPortFilterOn) || (isHostDotBypass && hostDotFilterOn);
 		const passesSearch = !term || row.textContent.toLowerCase().includes(term);
 		if (passesStatus && passesSearch) {
 			row.style.display = '';
