@@ -7,7 +7,7 @@
   "devDependencies": {
     "esbuild": "^0.28.2",
     "fast-check": "^5.0.1",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vite-node": "^6.0.0",
     "vitest": "~4.1.12",
     "wrangler": "^4.176.0"
