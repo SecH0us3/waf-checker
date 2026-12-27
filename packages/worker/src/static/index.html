@@ -850,9 +850,75 @@
 		</div>
 	</div>
 
+	<!-- Request / Response Inspector Modal -->
+	<div class="modal fade" id="requestInspectorModal" tabindex="-1" aria-labelledby="requestInspectorTitle" aria-hidden="true">
+		<div class="modal-dialog modal-xl modal-dialog-scrollable">
+			<div class="modal-content">
+				<div class="modal-header">
+					<div class="d-flex align-items-center flex-wrap gap-2">
+						<h5 class="modal-title mb-0" id="requestInspectorTitle">HTTP Exchange Inspector</h5>
+						<span id="inspectorStatusBadge" class="badge bg-secondary"></span>
+					</div>
+					<button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+				</div>
+				<div class="modal-body">
+					<div id="inspectorMeta" class="inspector-meta mb-3"></div>
+
+					<div id="inspectorVariantWrap" class="mb-3" style="display: none;">
+						<div class="small fw-semibold text-muted mb-1">Exchange variant</div>
+						<div id="inspectorVariants" class="d-flex flex-wrap gap-2" role="tablist" aria-label="Exchange variants"></div>
+					</div>
+
+					<div class="mb-3">
+						<div class="d-flex justify-content-between align-items-center mb-1">
+							<span class="small fw-semibold">curl command</span>
+							<button type="button" id="inspectorCopyCurlBtn" class="btn btn-sm btn-outline-primary py-0 px-2" aria-label="Copy curl command">📋 Copy curl</button>
+						</div>
+						<div class="vp-code-wrap">
+							<div class="vp-code-toolbar">
+								<span class="vp-dot vp-dot-red"></span>
+								<span class="vp-dot vp-dot-amber"></span>
+								<span class="vp-dot vp-dot-green"></span>
+								<span class="vp-lang-chip">shell · curl</span>
+							</div>
+							<pre id="inspectorCurlPre" class="inspector-pre inspector-curl-pre mb-0" tabindex="0"></pre>
+						</div>
+						<div id="inspectorRedactedNote" class="small text-muted mt-1" style="display: none;">
+							Note: sensitive header/URL values are replaced with <code>[REDACTED]</code>. Substitute real credentials locally if needed.
+						</div>
+						<div id="inspectorTruncatedNote" class="small text-warning-emphasis mt-1" style="display: none;"></div>
+					</div>
+
+					<div class="row g-3">
+						<div class="col-12 col-lg-6">
+							<div class="d-flex justify-content-between align-items-center mb-1">
+								<span class="small fw-semibold">HTTP Request</span>
+								<button type="button" id="inspectorCopyReqBtn" class="btn btn-sm btn-outline-secondary py-0 px-2" aria-label="Copy HTTP Request">📋 Copy</button>
+							</div>
+							<div id="inspectorReqNote" class="small text-muted mb-1" style="display: none;"></div>
+							<pre id="inspectorRequestPre" class="inspector-pre mb-0" tabindex="0"></pre>
+						</div>
+						<div class="col-12 col-lg-6">
+							<div class="d-flex justify-content-between align-items-center mb-1">
+								<span class="small fw-semibold">HTTP Response</span>
+								<button type="button" id="inspectorCopyRespBtn" class="btn btn-sm btn-outline-secondary py-0 px-2" aria-label="Copy HTTP Response">📋 Copy</button>
+							</div>
+							<div id="inspectorFinalUrlNote" class="small text-muted mb-1" style="display: none;"></div>
+							<pre id="inspectorResponsePre" class="inspector-pre mb-0" tabindex="0"></pre>
+						</div>
+					</div>
+				</div>
+				<div class="modal-footer">
+					<button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+				</div>
+			</div>
+		</div>
+	</div>
+
 	<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 	<script src="retest.js"></script>
 	<script src="origin-discovery.js"></script>
+	<script src="inspector.js"></script>
 	<script src="main.js"></script>
 </body>
 

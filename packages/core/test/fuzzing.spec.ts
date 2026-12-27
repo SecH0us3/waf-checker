@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { isValidTargetUrl } from '../src/utils/security';
 import { PayloadEncoder, WAFBypasses } from '../src/encoding';
 import { substitutePayload, processCustomHeaders, randomUppercase } from '../src/utils/payload-utils';

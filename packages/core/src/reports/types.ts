@@ -2,6 +2,42 @@ import { BaselineProfile, BaselineNote, isBaselineInconclusive } from '../baseli
 import type { FindingSeverity } from './severity';
 import { countBySeverity } from './severity';
 
+export interface HttpRequestSnapshot {
+	method: string;
+	/** Redacted final target URL actually requested. */
+	url: string;
+	/** Redacted request headers (capped). */
+	headers: Record<string, string>;
+	/** True when headers were truncated (count > cap or value length > cap). */
+	headersTruncated?: boolean;
+	/** Request body if sent (POST/PUT), truncated to cap. */
+	body?: string;
+	bodyTruncated?: boolean;
+	/** Public origin IP override if used (for curl --resolve). */
+	originIpOverride?: string;
+}
+
+export interface HttpResponseSnapshot {
+	status: number | string;
+	statusText?: string;
+	/** Redacted response headers (capped). */
+	headers: Record<string, string>;
+	/** True when headers were truncated (count > cap or value length > cap). */
+	headersTruncated?: boolean;
+	/** Response body preview, truncated to cap. */
+	body: string;
+	bodyTruncated?: boolean;
+	/** Final URL after in-scope redirects, if different from request.url (redacted). */
+	finalUrl?: string;
+	/** Error category if request failed ('timeout', 'dns', 'ssrf_blocked', etc.). */
+	error?: string | null;
+}
+
+export interface HttpExchangeSnapshot {
+	request: HttpRequestSnapshot;
+	response: HttpResponseSnapshot;
+}
+
 export interface AuditResultItem {
 	category: string;
 	payload: string;
@@ -49,6 +85,8 @@ export interface AuditResultItem {
 	severity?: FindingSeverity;
 	/** 0-10 score behind `severity` (GitHub code-scanning scale). */
 	severityScore?: number;
+	/** Optional redacted HTTP request/response snapshot for the initial request. */
+	exchange?: HttpExchangeSnapshot;
 }
 
 /** A single legitimate identity that turned a blocked request into a non-blocked one. */
@@ -61,6 +99,8 @@ export interface UserAgentBypassHit {
 	status: number | string;
 	/** Verdict with the spoofed identity ('passed' or 'exposed'). */
 	verdict: 'passed' | 'exposed';
+	/** Optional redacted HTTP request/response snapshot for this bypass hit. */
+	exchange?: HttpExchangeSnapshot;
 }
 
 /** Result of replaying a blocked (403) request under trusted User-Agents. */
@@ -85,6 +125,8 @@ export interface IpHeaderBypassHit {
 	status: number | string;
 	/** Verdict with the spoofed IP header ('passed' or 'exposed'). */
 	verdict: 'passed' | 'exposed';
+	/** Optional redacted HTTP request/response snapshot for this bypass hit. */
+	exchange?: HttpExchangeSnapshot;
 }
 
 /** Result of replaying a blocked request under trusted IP/proxy headers. */
@@ -105,6 +147,8 @@ export interface HostPortBypassHit {
 	status: number | string;
 	/** Verdict with the explicit port in Host ('passed' or 'exposed'). */
 	verdict: 'passed' | 'exposed';
+	/** Optional redacted HTTP request/response snapshot for this bypass hit. */
+	exchange?: HttpExchangeSnapshot;
 }
 
 /** Result of replaying a blocked request with an explicit default port in the Host header. */
