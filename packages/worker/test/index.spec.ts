@@ -241,7 +241,7 @@ describe('WAF Checker API', () => {
 		expect(html).toContain('Origin 403');
 		expect(html).not.toContain('<img src=x onerror=alert(1)>');
 
-		// Bypassed rows show effective status (200) in red, never payload-green, with baseline metadata
+		// Bypassed rows show effective status (200) in red, never payload-green, with baseline metadata and Inspect button (no role='button' on <tr>)
 		expect(html).toContain(`data-result-index='2' data-status='200' data-baseline-status='403'`);
 		expect(html).toContain(`data-sort-value='200'>200<div class='bypass-orig-status'`);
 		expect(html).toContain('was 403');
@@ -250,6 +250,89 @@ describe('WAF Checker API', () => {
 		expect(uaRowMatch![0]).toContain('status-red');
 		expect(uaRowMatch![0]).not.toContain('status-green');
 		expect(uaRowMatch![0]).not.toContain('payload-green');
+		expect(uaRowMatch![0]).not.toContain(`role='button'`);
+		expect(uaRowMatch![0]).toContain('inspect-row-btn');
+		expect(uaRowMatch![0]).toContain('data-inspect-index="2"');
+	});
+
+	it('exportAsJSON strips exchange snapshots without mutating session.results', async () => {
+		const [inspRes, mainRes] = await Promise.all([
+			SELF.fetch('https://example.com/inspector.js'),
+			SELF.fetch('https://example.com/main.js'),
+		]);
+		const inspCode = await inspRes.text();
+		const mainCode = await mainRes.text();
+
+		let downloadedJson = '';
+		const docMock = {
+			getElementById: () => null,
+			querySelectorAll: () => [],
+			addEventListener: () => {},
+			createElement: () => ({ click: () => {}, set href(_v: string) {}, set download(_v: string) {} }),
+			body: { appendChild: () => {}, removeChild: () => {} },
+			readyState: 'loading',
+		};
+		const fn = new Function(
+			'window',
+			'document',
+			'setTimeout',
+			'Blob',
+			'URL',
+			inspCode + '\n' + mainCode + '\ndownloadFile = (content) => { globalThis.__capturedExport = content; };\nreturn exportAsJSON;',
+		);
+		const capturedHolder: any = {};
+		const blobMock = class {
+			constructor(parts: any[]) {
+				downloadedJson = parts.join('');
+			}
+		};
+		const urlMock = { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} };
+		const exportAsJSON = fn(capturedHolder, docMock, (f: Function) => f(), blobMock, urlMock);
+
+		const session: any = {
+			url: 'https://example.com',
+			startTime: '2026-01-01T00:00:00Z',
+			endTime: '2026-01-01T00:00:01Z',
+			settings: { falsePositiveTest: false },
+			results: [
+				{
+					category: 'SQL Injection',
+					method: 'GET',
+					payload: 'union select',
+					status: 403,
+					responseTime: 10,
+					exchange: {
+						request: { method: 'GET', url: 'https://example.com', headers: { 'X-Custom': 'secret' } },
+						response: { status: 403, headers: {}, body: 'secret-body' },
+					},
+					userAgentBypass: {
+						bypassed: true,
+						tested: 1,
+						hits: [
+							{
+								name: 'Googlebot',
+								userAgent: 'Googlebot/2.1',
+								status: 200,
+								verdict: 'passed',
+								exchange: {
+									request: { method: 'GET', url: 'https://example.com', headers: { 'User-Agent': 'Googlebot/2.1' } },
+									response: { status: 200, headers: {}, body: 'bypass-secret' },
+								},
+							},
+						],
+					},
+				},
+			],
+		};
+
+		exportAsJSON(session, false);
+		const parsed = JSON.parse(downloadedJson || (globalThis as any).__capturedExport);
+		expect(parsed.results[0].exchange).toBeUndefined();
+		expect(parsed.results[0].userAgentBypass.hits[0].exchange).toBeUndefined();
+		// Original session in memory must keep exchange intact for the inspector
+		expect(session.results[0].exchange).toBeDefined();
+		expect(session.results[0].userAgentBypass.hits[0].exchange).toBeDefined();
+		delete (globalThis as any).__capturedExport;
 	});
 
 	it('openRequestInspector renders safely via textContent without ever writing innerHTML and switches variants', async () => {
@@ -297,6 +380,7 @@ describe('WAF Checker API', () => {
 			'inspectorCopyCurlBtn',
 			'inspectorCurlPre',
 			'inspectorRedactedNote',
+			'inspectorTruncatedNote',
 			'inspectorCopyReqBtn',
 			'inspectorReqNote',
 			'inspectorRequestPre',
@@ -348,6 +432,8 @@ describe('WAF Checker API', () => {
 									method: 'GET',
 									url: 'https://example.com/q?test=1',
 									headers: { 'User-Agent': 'Googlebot/2.1', Authorization: '[REDACTED]' },
+									bodyTruncated: true,
+									headersTruncated: true,
 								},
 								response: {
 									status: 200,
@@ -366,9 +452,12 @@ describe('WAF Checker API', () => {
 		expect(shown).toBe(true);
 		expect(innerHtmlWrites).toBe(0);
 		expect(elMap.get('inspectorStatusBadge').textContent).toBe('403 → 200 (BYPASS)');
+		expect(elMap.get('inspectorCurlPre').textContent).toContain('curl -i -g');
 		expect(elMap.get('inspectorCurlPre').textContent).toContain(`-H 'User-Agent: Googlebot/2.1'`);
 		expect(elMap.get('inspectorResponsePre').textContent).toContain(xssBody);
 		expect(elMap.get('inspectorRedactedNote').style.display).toBe('');
+		expect(elMap.get('inspectorTruncatedNote').style.display).toBe('');
+		expect(elMap.get('inspectorTruncatedNote').textContent).toContain('headers and body were truncated');
 
 		// Switch to initial blocked (403) variant
 		const variantButtons = elMap.get('inspectorVariants').children;
@@ -378,6 +467,7 @@ describe('WAF Checker API', () => {
 		variantButtons[1].listeners.click[0]();
 		expect(elMap.get('inspectorCurlPre').textContent).not.toContain('Googlebot/2.1');
 		expect(elMap.get('inspectorResponsePre').textContent).toContain('blocked-body');
+		expect(elMap.get('inspectorTruncatedNote').style.display).toBe('none');
 	});
 
 	it('handles /api/virtual-patch with includeMisses: true for 404 status vectors', async () => {

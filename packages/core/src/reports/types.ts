@@ -8,6 +8,8 @@ export interface HttpRequestSnapshot {
 	url: string;
 	/** Redacted request headers (capped). */
 	headers: Record<string, string>;
+	/** True when headers were truncated (count > cap or value length > cap). */
+	headersTruncated?: boolean;
 	/** Request body if sent (POST/PUT), truncated to cap. */
 	body?: string;
 	bodyTruncated?: boolean;
@@ -20,6 +22,8 @@ export interface HttpResponseSnapshot {
 	statusText?: string;
 	/** Redacted response headers (capped). */
 	headers: Record<string, string>;
+	/** True when headers were truncated (count > cap or value length > cap). */
+	headersTruncated?: boolean;
 	/** Response body preview, truncated to cap. */
 	body: string;
 	bodyTruncated?: boolean;

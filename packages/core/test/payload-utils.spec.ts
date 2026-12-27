@@ -1,5 +1,16 @@
 import { describe, it, expect, vi } from 'vitest';
-import { processCustomHeaders, substitutePayload, randomUppercase, seededRandom, redactUrl, redactHeaders } from '../src/utils/payload-utils';
+import {
+	processCustomHeaders,
+	substitutePayload,
+	randomUppercase,
+	seededRandom,
+	redactUrl,
+	redactHeaders,
+	redactJsonBody,
+	redactFormBody,
+	extractSecretValues,
+	scrubSecretValues,
+} from '../src/utils/payload-utils';
 
 describe('payload-utils', () => {
 	describe('processCustomHeaders', () => {
@@ -167,9 +178,20 @@ describe('payload-utils', () => {
 	});
 
 	describe('redactUrl', () => {
-		it('should redact sensitive query parameters', () => {
+		it('should redact sensitive query parameters and fragment params', () => {
 			expect(redactUrl('http://example.com/?token=abc&normal=123')).toBe('http://example.com/?token=%5BREDACTED%5D&normal=123');
 			expect(redactUrl('http://example.com/?key=123')).toBe('http://example.com/?key=%5BREDACTED%5D');
+			expect(redactUrl('https://example.com/?password=demo-pass&session=demo-sess&sid=demo-sid&ok=1')).toBe(
+				'https://example.com/?password=%5BREDACTED%5D&session=%5BREDACTED%5D&sid=%5BREDACTED%5D&ok=1',
+			);
+			expect(redactUrl('https://example.com/cb#access_token=demo-tok&state=ok')).toBe(
+				'https://example.com/cb#access_token=%5BREDACTED%5D&state=ok',
+			);
+		});
+		it('should redact relative and protocol-relative URLs', () => {
+			expect(redactUrl('/callback?access_token=demo-tok&ok=1')).toBe('/callback?access_token=%5BREDACTED%5D&ok=1');
+			expect(redactUrl('//other.example/cb?session=demo-sess')).toBe('//other.example/cb?session=%5BREDACTED%5D');
+			expect(redactUrl('/normal/path')).toBe('/normal/path');
 		});
 		it('should redact basic auth password', () => {
 			expect(redactUrl('http://user:pass123@example.com/')).toBe('http://user:%5BREDACTED%5D@example.com/');
@@ -183,7 +205,7 @@ describe('payload-utils', () => {
 	});
 
 	describe('redactHeaders', () => {
-		it('should redact sensitive headers', () => {
+		it('should redact exact and pattern-matched sensitive headers while keeping non-sensitive headers', () => {
 			const headers = {
 				'Authorization': 'Bearer demo-token-1',
 				'proxy-authorization': 'Basic demo-creds',
@@ -194,24 +216,101 @@ describe('payload-utils', () => {
 				'X-Auth-Token': 'demo-auth',
 				'x-access-token': 'demo-access',
 				'X-CSRF-Token': 'demo-csrf',
+				'X-Auth-Key': 'demo-auth-key',
+				'Private-Token': 'demo-private-tok',
+				'X-Vault-Token': 'demo-vault-tok',
+				'X-Amz-Security-Token': 'demo-amz-tok',
+				'CF-Access-Client-Secret': 'demo-cf-secret',
+				'X-Goog-Api-Key': 'demo-goog-key',
+				'X-Session-Id': 'demo-session-id',
 				'X-Custom': 'val',
+				'X-Bypass': 'ua',
+				'Content-Type': 'application/json',
 			};
 			const redacted = redactHeaders(headers);
-			expect(redacted['Authorization']).toBe('[REDACTED]');
-			expect(redacted['proxy-authorization']).toBe('[REDACTED]');
-			expect(redacted['Cookie']).toBe('[REDACTED]');
-			expect(redacted['Set-Cookie']).toBe('[REDACTED]');
-			expect(redacted['X-API-Key']).toBe('[REDACTED]');
-			expect(redacted['api-key']).toBe('[REDACTED]');
-			expect(redacted['X-Auth-Token']).toBe('[REDACTED]');
-			expect(redacted['x-access-token']).toBe('[REDACTED]');
-			expect(redacted['X-CSRF-Token']).toBe('[REDACTED]');
+			for (const key of [
+				'Authorization',
+				'proxy-authorization',
+				'Cookie',
+				'Set-Cookie',
+				'X-API-Key',
+				'api-key',
+				'X-Auth-Token',
+				'x-access-token',
+				'X-CSRF-Token',
+				'X-Auth-Key',
+				'Private-Token',
+				'X-Vault-Token',
+				'X-Amz-Security-Token',
+				'CF-Access-Client-Secret',
+				'X-Goog-Api-Key',
+				'X-Session-Id',
+			]) {
+				expect(redacted[key]).toBe('[REDACTED]');
+			}
 			expect(redacted['X-Custom']).toBe('val');
+			expect(redacted['X-Bypass']).toBe('ua');
+			expect(redacted['Content-Type']).toBe('application/json');
+		});
+		it('should redact URL-bearing headers (Location, Content-Location, Referer, Refresh, Link)', () => {
+			const headers = {
+				Location: 'https://example.com/cb?access_token=demo-tok&ok=1',
+				'Content-Location': '/items?session=demo-sess',
+				Referer: 'https://example.com/login#token=demo-hash',
+				Refresh: '5; url="https://example.com/next?api_key=demo-key"',
+				Link: '<https://example.com/next?secret=demo-sec>; rel="next"',
+			};
+			const redacted = redactHeaders(headers);
+			expect(redacted['Location']).toBe('https://example.com/cb?access_token=%5BREDACTED%5D&ok=1');
+			expect(redacted['Content-Location']).toBe('/items?session=%5BREDACTED%5D');
+			expect(redacted['Referer']).toBe('https://example.com/login#token=%5BREDACTED%5D');
+			expect(redacted['Refresh']).toBe('5; url="https://example.com/next?api_key=%5BREDACTED%5D"');
+			expect(redacted['Link']).toBe('<https://example.com/next?secret=%5BREDACTED%5D>; rel="next"');
 		});
 		it('should not mutate original headers', () => {
 			const headers = { 'Cookie': 'abc' };
 			redactHeaders(headers);
 			expect(headers['Cookie']).toBe('abc');
+		});
+	});
+
+	describe('redactJsonBody / redactFormBody / secret scrubbing', () => {
+		it('redacts sensitive keys recursively in JSON bodies and leaves non-JSON untouched', () => {
+			const input = JSON.stringify({
+				user: 'alice',
+				password: 'demo-pass-value',
+				nested: { apiKey: 'demo-api-val', safe: true },
+				list: [{ sessionId: 'demo-sess-val', credential: 'demo-cred-val' }],
+			});
+			const out = JSON.parse(redactJsonBody(input));
+			expect(out.user).toBe('alice');
+			expect(out.password).toBe('[REDACTED]');
+			expect(out.nested).toEqual({ apiKey: '[REDACTED]', safe: true });
+			expect(out.list).toEqual([{ sessionId: '[REDACTED]', credential: '[REDACTED]' }]);
+			expect(redactJsonBody('plain text body')).toBe('plain text body');
+			expect(redactJsonBody('{invalid json')).toBe('{invalid json');
+		});
+
+		it('redacts sensitive keys in form-urlencoded bodies', () => {
+			expect(redactFormBody('user=alice&password=demo-pass-1&token=demo-tok-1')).toBe(
+				'user=alice&password=%5BREDACTED%5D&token=%5BREDACTED%5D',
+			);
+			expect(redactFormBody('user=alice&q=hello')).toBe('user=alice&q=hello');
+		});
+
+		it('extracts and scrubs raw and URL-encoded secret values', () => {
+			const secrets = extractSecretValues(
+				{ Authorization: 'Bearer demo-bearer-99', 'Private-Token': 'demo/priv+tok', Cookie: 'sid=demo-cookie-88; theme=dark' },
+				'https://user:demo-url-pass@example.com/?session=demo-sess-77',
+			);
+			const text = 'echo demo-bearer-99 and demo%2Fpriv%2Btok and demo-cookie-88 and demo-url-pass and demo-sess-77';
+			const scrubbed = scrubSecretValues(text, secrets);
+			expect(scrubbed).not.toContain('demo-bearer-99');
+			expect(scrubbed).not.toContain('demo%2Fpriv%2Btok');
+			expect(scrubbed).not.toContain('demo-cookie-88');
+			expect(scrubbed).not.toContain('demo-url-pass');
+			expect(scrubbed).not.toContain('demo-sess-77');
+			expect(scrubbed).toContain('[REDACTED]');
 		});
 	});
 });

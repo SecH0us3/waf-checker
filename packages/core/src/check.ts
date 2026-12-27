@@ -11,7 +11,18 @@ import {
 import { HTTPManipulationOptions, HTTPManipulator } from './http-manipulation';
 import { isValidTargetUrl, isInScopeRedirect, applyOriginIpOverride } from './utils/security';
 import { findCanaryRedirect } from './utils/redirect';
-import { substitutePayload, processCustomHeaders, randomUppercase, seededRandom, redactHeaders, redactUrl } from './utils/payload-utils';
+import {
+	substitutePayload,
+	processCustomHeaders,
+	randomUppercase,
+	seededRandom,
+	redactHeaders,
+	redactUrl,
+	redactJsonBody,
+	redactFormBody,
+	extractSecretValues,
+	scrubSecretValues,
+} from './utils/payload-utils';
 import {
 	AuditResultItem,
 	CheckResultEnvelope,
@@ -306,11 +317,24 @@ function buildHeaderCaseMap(headersObj?: Record<string, string>): Map<string, st
 	return caseMap;
 }
 
+function getHeaderValue(source: Headers | Record<string, string> | undefined, targetName: string): string | undefined {
+	if (!source) return undefined;
+	const lowerTarget = targetName.toLowerCase();
+	if (typeof (source as Headers).get === 'function') {
+		return (source as Headers).get(targetName) ?? undefined;
+	}
+	for (const [key, value] of Object.entries(source as Record<string, string>)) {
+		if (key.toLowerCase() === lowerTarget) return String(value);
+	}
+	return undefined;
+}
+
 function captureCappedHeaders(
 	source: Headers | Record<string, string> | undefined,
 	caseMap?: Map<string, string>,
-): Record<string, string> {
-	if (!source) return {};
+	secretValues?: readonly string[],
+): { headers: Record<string, string>; headersTruncated?: true } {
+	if (!source) return { headers: {} };
 	const raw: Record<string, string> = {};
 	if (typeof (source as Headers).forEach === 'function') {
 		(source as Headers).forEach((value, key) => {
@@ -328,15 +352,38 @@ function captureCappedHeaders(
 	const redacted = redactHeaders(raw);
 	const capped: Record<string, string> = {};
 	let count = 0;
+	let headersTruncated = false;
 	for (const [key, value] of Object.entries(redacted)) {
-		if (count >= MAX_EXCHANGE_HEADERS) break;
-		capped[key] =
-			value.length > MAX_EXCHANGE_HEADER_VALUE_CHARS
-				? value.slice(0, MAX_EXCHANGE_HEADER_VALUE_CHARS) + '…'
-				: value;
+		if (count >= MAX_EXCHANGE_HEADERS) {
+			headersTruncated = true;
+			break;
+		}
+		const scrubbed =
+			value === '[REDACTED]' || !secretValues || secretValues.length === 0
+				? value
+				: scrubSecretValues(value, secretValues);
+		if (scrubbed.length > MAX_EXCHANGE_HEADER_VALUE_CHARS) {
+			capped[key] = scrubbed.slice(0, MAX_EXCHANGE_HEADER_VALUE_CHARS) + '…';
+			headersTruncated = true;
+		} else {
+			capped[key] = scrubbed;
+		}
 		count++;
 	}
-	return capped;
+	return headersTruncated ? { headers: capped, headersTruncated: true } : { headers: capped };
+}
+
+function sanitizeAndTruncateBody(
+	body: string,
+	contentType: string | undefined,
+	secretValues: readonly string[],
+): { body: string; bodyTruncated?: true } {
+	let sanitized = redactJsonBody(body);
+	if (contentType && contentType.toLowerCase().includes('application/x-www-form-urlencoded')) {
+		sanitized = redactFormBody(sanitized);
+	}
+	sanitized = scrubSecretValues(sanitized, secretValues);
+	return truncateExchangeBody(sanitized);
 }
 
 function serializeRequestBody(body: unknown): string | undefined {
@@ -379,18 +426,27 @@ export async function sendRequest(
 	const fetchFn = options?.fetch || globalThis.fetch;
 	const captureExchange = Boolean(options?.captureExchange);
 	const caseMap = captureExchange ? buildHeaderCaseMap(headersObj) : undefined;
+	let capturedRequestSecrets: string[] = [];
 	const makeRequestSnapshot = (
 		reqUrl: string,
 		reqHeaders: Headers | Record<string, string> | undefined,
 		reqBody: unknown,
 		resolveIp: string | undefined,
 	): HttpRequestSnapshot => {
+		const secrets = extractSecretValues(reqHeaders, reqUrl);
+		capturedRequestSecrets = secrets;
+		const reqContentType = getHeaderValue(reqHeaders, 'content-type');
 		const bodyStr = serializeRequestBody(reqBody);
-		const truncatedBody = bodyStr !== undefined && bodyStr !== '' ? truncateExchangeBody(bodyStr) : undefined;
+		const truncatedBody =
+			bodyStr !== undefined && bodyStr !== ''
+				? sanitizeAndTruncateBody(bodyStr, reqContentType, secrets)
+				: undefined;
+		const cappedHeaders = captureCappedHeaders(reqHeaders, caseMap, secrets);
 		return {
 			method,
 			url: redactUrl(reqUrl),
-			headers: captureCappedHeaders(reqHeaders, caseMap),
+			headers: cappedHeaders.headers,
+			...(cappedHeaders.headersTruncated ? { headersTruncated: true } : {}),
 			...(truncatedBody ? truncatedBody : {}),
 			...(resolveIp ? { originIpOverride: resolveIp } : {}),
 		};
@@ -665,13 +721,16 @@ export async function sendRequest(
 		let exchange: HttpExchangeSnapshot | undefined;
 		if (captureExchange && capturedRequest) {
 			const redactedFinal = redactUrl(finalRequestUrl);
-			const truncatedRespBody = truncateExchangeBody(bodyText);
+			const respContentType = resp.headers?.get?.('content-type') ?? undefined;
+			const truncatedRespBody = sanitizeAndTruncateBody(bodyText, respContentType, capturedRequestSecrets);
+			const cappedRespHeaders = captureCappedHeaders(resp.headers, undefined, capturedRequestSecrets);
 			exchange = {
 				request: capturedRequest,
 				response: {
 					status: resp.status,
 					...(resp.statusText ? { statusText: resp.statusText } : {}),
-					headers: captureCappedHeaders(resp.headers),
+					headers: cappedRespHeaders.headers,
+					...(cappedRespHeaders.headersTruncated ? { headersTruncated: true } : {}),
 					...truncatedRespBody,
 					...(redactedFinal !== capturedRequest.url ? { finalUrl: redactedFinal } : {}),
 					error: null,

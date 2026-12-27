@@ -27,6 +27,13 @@ All packages are thoroughly tested with automated unit, integration, property-ba
 - Color-coded terminal and web results: 🟢 403/BLOCKED = blocked, 🔴 2xx/5xx = potential bypass, 🟠 3xx = redirect.
 - Results displayed in a filterable table with details for each payload.
 
+### 🔎 Effective Bypass Status & Request/`curl` Inspector (Web UI)
+- **Effective bypass status in the table:** When a **User-Agent**, **IP header**, or **Host:port** bypass succeeds against an initially blocked request, the Web UI results table, summary bars, status filters, sorting, and category highlights show the **effective bypass status** (for example, red **`200`** with **`was 403`** underneath) instead of a green `403`, and remove `payload-green` from the payload.
+- **API & exports keep baseline status:** JSON, SARIF, virtual-patch exports, and the REST API still return the original baseline `AuditResultItem.status` (e.g. `403`) alongside `userAgentBypass` / `ipHeaderBypass` / `hostPortBypass` so stats, diffing, retest, SARIF, and JUnit semantics remain unchanged. Web UI exports (JSON, SARIF, and virtual-patch requests) strip captured `exchange` snapshots before exporting or POSTing back to the Worker.
+- **Request/Response & `curl` inspector:** Click any row or its **🔍 Inspect** button to open a modal showing the raw HTTP request, raw HTTP response, and a shell-safe `curl` command (with `-g` to disable globbing on `[]`/`{}`, `-I` for `HEAD` requests, `--path-as-is` for traversal/encoded-slash paths, `--resolve` for Origin IP Override, and ANSI-C `\x27` quoting when control characters appear). For bypassed rows, the inspector opens on the primary bypass hit by default and lets you switch between all bypass hits and the initial blocked request.
+- **Redaction & truncation:** Sensitive headers (exact list plus pattern matching for `token`, `secret`, `key`, `auth`, `session`, `password`, `cookie`, `credential`, etc.), URL-bearing headers (`Location`, `Content-Location`, `Referer`, `Refresh`, `Link`), URL query/fragment secrets, and sensitive JSON/form body keys are redacted before truncation (`2048` body chars, `50` headers, `512` chars per header value). Extracted request secrets are scrubbed from captured headers and bodies, and truncation warnings are shown next to `curl` whenever request headers or body were trimmed.
+- **DNS resolution note:** `isValidTargetUrl` validates URL strings and literal IP ranges rather than resolving DNS; if you self-host the Worker inside an internal network, a hostname resolving to an internal IP could return up to `2048` characters of response body when `?includeExchange=1` is enabled.
+
 ### 🕵️ WAF Reverse Engineering & CRS Matrix (`--reverse`)
 - **OWASP Core Rule Set (CRS v3/v4) Mapping**: Audits active vs disabled rule IDs (`920xxx`, `921xxx`, `930xxx`, `931xxx`, `932xxx`, `933xxx`, `934xxx`, `941xxx`, `942xxx`, `943xxx`, `944xxx`) with Paranoia Levels (PL1-PL4).
 - **Inspection Body Limit Detection**: Binary search probing (8KB – 128KB, precision ~1KB) to identify buffer truncation boundaries.
@@ -510,6 +517,9 @@ The Cloudflare Worker exposes a public REST API consumed by scanners and fuzzers
 
 - **Self-Scan Refusal (HTTP 422)**:
   Refuses accidental self-scans targeting the service infrastructure with `{ "error": "self-scan refused", "code": "SELF_SCAN_REFUSED" }`.
+
+- **Optional HTTP Exchange Snapshots (`?includeExchange=1` on `/api/check`)**:
+  Defaults to `0` (omitted) to keep responses compact for `/api/audit`, cron monitoring, and the CLI. When set to `1`, each `AuditResultItem` and bypass hit includes a redacted `exchange` object (`request` and `response`, capped at `2048` body chars / `50` headers / `512` header value chars, with `bodyTruncated` / `headersTruncated` flags). `AuditResultItem.status` always stays the baseline request status. Note that `isValidTargetUrl` validates URL strings / IP literals rather than DNS resolution, so in an internal-network deployment a hostname resolving internally could return up to `2048` characters of response body with `includeExchange=1`.
 
 ---
 

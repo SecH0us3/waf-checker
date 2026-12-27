@@ -201,10 +201,71 @@ describe('HTTP exchange capture', () => {
 
 		expect(res.exchange!.request.body?.length).toBe(MAX_EXCHANGE_BODY_CHARS);
 		expect(res.exchange!.request.bodyTruncated).toBe(true);
+		expect(res.exchange!.request.headersTruncated).toBeUndefined();
 		expect(res.exchange!.response.body.length).toBe(MAX_EXCHANGE_BODY_CHARS);
 		expect(res.exchange!.response.bodyTruncated).toBe(true);
+		expect(res.exchange!.response.headersTruncated).toBe(true);
 		expect(Object.keys(res.exchange!.response.headers)).toHaveLength(MAX_EXCHANGE_HEADERS);
 		expect(res.exchange!.response.headers['x-h-0'].length).toBe(MAX_EXCHANGE_HEADER_VALUE_CHARS + 1);
+	});
+
+	it('redacts pattern-matched headers, Location URL secrets, JSON bodies, and scrubs echoed secrets before truncation', async () => {
+		const secretHeaderVal = 'demo-vault-secret-9999';
+		const padding = 'Z'.repeat(MAX_EXCHANGE_BODY_CHARS - 20);
+		const longEchoHeader = 'prefix-' + 'Y'.repeat(MAX_EXCHANGE_HEADER_VALUE_CHARS - 10) + secretHeaderVal + '-tail';
+		const mockFetch = vi.fn().mockResolvedValue({
+			status: 200,
+			statusText: 'OK',
+			headers: new Headers({
+				'Content-Type': 'application/json',
+				Location: 'https://example.com/callback?access_token=demo-loc-tok&ok=1',
+				'X-Echo': longEchoHeader,
+			}),
+			text: async () =>
+				JSON.stringify({
+					password: 'demo-resp-password',
+					nested: { apiKey: 'demo-resp-key' },
+					echo: padding + secretHeaderVal,
+					ok: 'visible',
+				}),
+		});
+
+		const res = await sendRequest(
+			'https://example.com/api',
+			'POST',
+			'demo-req-payload',
+			{
+				'X-Vault-Token': secretHeaderVal,
+				'CF-Access-Client-Secret': 'demo-cf-sec-1234',
+				'X-Session-Id': 'demo-sess-5678',
+				'X-Safe': 'keep-me',
+			},
+			'{"password":"demo-req-password","nested":{"token":"demo-req-tok"},"q":"{PAYLOAD}"}',
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch as any, quiet: true, captureExchange: true },
+		);
+
+		const req = res.exchange!.request;
+		const resp = res.exchange!.response;
+
+		expect(req.headers['X-Vault-Token']).toBe('[REDACTED]');
+		expect(req.headers['CF-Access-Client-Secret']).toBe('[REDACTED]');
+		expect(req.headers['X-Session-Id']).toBe('[REDACTED]');
+		expect(req.headers['X-Safe']).toBe('keep-me');
+		expect(req.body).not.toContain('demo-req-password');
+		expect(req.body).not.toContain('demo-req-tok');
+		expect(req.body).toContain('demo-req-payload');
+
+		expect(resp.headers['location']).toBe('https://example.com/callback?access_token=%5BREDACTED%5D&ok=1');
+		expect(resp.headers['x-echo']).not.toContain(secretHeaderVal);
+		expect(resp.headersTruncated).toBe(true);
+		expect(resp.body).not.toContain('demo-resp-password');
+		expect(resp.body).not.toContain('demo-resp-key');
+		expect(resp.body).not.toContain(secretHeaderVal);
+		expect(resp.bodyTruncated).toBe(true);
 	});
 
 	it('returns exchange without calling fetch on ssrf_blocked and invalid_origin_ip', async () => {

@@ -60,15 +60,29 @@ describe('Web UI inspector.js parity with core', () => {
 					method: 'POST',
 					url: 'https://example.com:443/..%2fadmin',
 					headers: { Host: 'example.com:443', 'Content-Type': 'application/json', 'X-Evil': "a'b\nc" },
+					headersTruncated: true,
 					body: '{"q":"1\n2"}',
 					bodyTruncated: true,
 					originIpOverride: '2001:db8::1',
 				},
 				response: {
 					status: 'BLOCKED',
-					headers: {},
+					headers: { Location: '/login?access_token=%5BREDACTED%5D' },
+					headersTruncated: true,
 					body: '',
 					error: 'ssrf_blocked',
+				},
+			},
+			{
+				request: {
+					method: 'HEAD',
+					url: 'https://example.com/api?filter[name]=x',
+					headers: {},
+				},
+				response: {
+					status: 200,
+					headers: {},
+					body: '',
 				},
 			},
 		];
@@ -266,10 +280,24 @@ describe('Web UI inspector.js parity with core', () => {
 		const fallbackItems: AuditResultItem[] = [
 			{ category: 'SQL Injection', method: 'GET', payload: "' OR 1=1", status: 403, responseTime: 10 },
 			{ category: 'Sensitive Files', method: 'GET', payload: '/.env', status: 200, responseTime: 10 },
-			{ category: 'IP Bypass', method: 'GET', payload: 'X-Forwarded-For: 127.0.0.1\nAuthorization: Bearer demo-tok', status: 403, responseTime: 10 },
+			{
+				category: 'IP Bypass',
+				method: 'GET',
+				payload:
+					'X-Forwarded-For: 127.0.0.1\nAuthorization: Bearer demo-tok\nX-Vault-Token: demo-vault\nLocation: /cb?access_token=demo-loc',
+				status: 403,
+				responseTime: 10,
+			},
 			{ category: 'XSS', method: 'POST', payload: '<script>1</script>', status: 200, responseTime: 10 },
+			{
+				category: 'SQL Injection',
+				method: 'POST',
+				payload: '{"password":"demo-body-pass","ok":"1"}',
+				status: 200,
+				responseTime: 10,
+			},
 		];
-		const target = 'https://user:demopass@example.com/search?token=demo123&api_key=demo456';
+		const target = 'https://user:demopass@example.com/search?token=demo123&api_key=demo456&password=demo-p&session=demo-s';
 		for (const item of fallbackItems) {
 			expect(plain(ui.buildFallbackExchange(item, { targetUrl: target }))).toEqual(
 				plain(buildFallbackExchange(item, { targetUrl: target })),
@@ -277,6 +305,10 @@ describe('Web UI inspector.js parity with core', () => {
 		}
 		const ipFallback = buildFallbackExchange(fallbackItems[2], { targetUrl: target });
 		expect(ipFallback.request.headers['Authorization']).toBe('[REDACTED]');
+		expect(ipFallback.request.headers['X-Vault-Token']).toBe('[REDACTED]');
+		expect(ipFallback.request.headers['Location']).toBe('/cb?access_token=%5BREDACTED%5D');
+		expect(ipFallback.request.url).not.toContain('demo-p');
+		expect(ipFallback.request.url).not.toContain('demo-s');
 		expect(ipFallback.request.url).toContain('%5BREDACTED%5D');
 	});
 });

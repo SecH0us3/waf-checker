@@ -19,7 +19,56 @@ var INSPECTOR_SENSITIVE_HEADERS = new Set([
 	'x-csrf-token',
 ]);
 
-var INSPECTOR_SENSITIVE_PARAMS = ['token', 'key', 'auth', 'api_key', 'apikey', 'secret'];
+var INSPECTOR_SENSITIVE_NAME_PATTERN =
+	/(?:token|secret|key|auth|session|password|passwd|cookie|credential|csrf|xsrf|jwt|bearer|signature|(?:^|[-_])(?:pwd|pass|sid|sess)(?:$|[-_]))/i;
+
+var INSPECTOR_URL_BEARING_HEADERS = new Set(['location', 'content-location', 'referer', 'referrer', 'refresh', 'link']);
+var INSPECTOR_SKIP_REDACT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+var INSPECTOR_SET_COOKIE_ATTR_NAMES = new Set(['path', 'domain', 'expires', 'max-age', 'samesite', 'secure', 'httponly', 'partitioned', 'priority']);
+var INSPECTOR_MIN_SECRET_SCRUB_LENGTH = 4;
+
+function inspectorIsSensitiveHeaderName(name) {
+	var lower = String(name == null ? '' : name).toLowerCase();
+	return INSPECTOR_SENSITIVE_HEADERS.has(lower) || INSPECTOR_SENSITIVE_NAME_PATTERN.test(lower);
+}
+
+function inspectorRedactUrlHeaderValue(headerName, value) {
+	if (!value) return value;
+	var lower = headerName.toLowerCase();
+	if (lower === 'refresh') {
+		return value
+			.split(';')
+			.map(function (segment) {
+				var trimmedStart = segment.trimStart();
+				var leading = segment.slice(0, segment.length - trimmedStart.length);
+				if (!trimmedStart.toLowerCase().startsWith('url=')) {
+					return segment;
+				}
+				var rawTarget = trimmedStart.slice(4);
+				var trimmedTarget = rawTarget.trim();
+				var prefix = trimmedStart.slice(0, 4);
+				var quote = '';
+				var inner = trimmedTarget;
+				if (
+					inner.length >= 2 &&
+					((inner.startsWith('"') && inner.endsWith('"')) || (inner.startsWith("'") && inner.endsWith("'")))
+				) {
+					quote = inner[0];
+					inner = inner.slice(1, -1);
+				}
+				var redactedInner = inspectorRedactUrl(inner);
+				if (redactedInner === inner) return segment;
+				return leading + prefix + quote + redactedInner + quote;
+			})
+			.join(';');
+	}
+	if (lower === 'link') {
+		return value.replace(/<([^<>]+)>/g, function (_m, inner) {
+			return '<' + inspectorRedactUrl(inner) + '>';
+		});
+	}
+	return inspectorRedactUrl(value);
+}
 
 function inspectorRedactHeaders(headers) {
 	if (!headers) return {};
@@ -27,8 +76,11 @@ function inspectorRedactHeaders(headers) {
 	var keys = Object.keys(headers);
 	for (var i = 0; i < keys.length; i++) {
 		var key = keys[i];
-		if (INSPECTOR_SENSITIVE_HEADERS.has(key.toLowerCase())) {
+		var lower = key.toLowerCase();
+		if (inspectorIsSensitiveHeaderName(key)) {
 			redacted[key] = '[REDACTED]';
+		} else if (INSPECTOR_URL_BEARING_HEADERS.has(lower)) {
+			redacted[key] = inspectorRedactUrlHeaderValue(key, headers[key]);
 		} else {
 			redacted[key] = headers[key];
 		}
@@ -41,7 +93,18 @@ function inspectorRedactUrl(urlStr) {
 	try {
 		var hasPayloadPlaceholder = urlStr.indexOf('{PAYLOAD}') !== -1;
 		var tempUrlStr = hasPayloadPlaceholder ? urlStr.replace(/\{PAYLOAD\}/g, 'TEMP_PAYLOAD') : urlStr;
-		var url = new URL(tempUrlStr);
+		var url;
+		var isRelative = false;
+		var isProtocolRelative = tempUrlStr.startsWith('//');
+		try {
+			url = new URL(tempUrlStr);
+		} catch (_e0) {
+			if (!tempUrlStr.startsWith('/') && tempUrlStr.indexOf('?') === -1 && tempUrlStr.indexOf('#') === -1) {
+				return urlStr;
+			}
+			url = new URL(tempUrlStr, 'https://redaction.invalid');
+			isRelative = true;
+		}
 		var changed = false;
 
 		if (url.password) {
@@ -50,22 +113,52 @@ function inspectorRedactUrl(urlStr) {
 		}
 
 		var params = new URLSearchParams(url.search);
+		var keysToRedact = [];
 		params.forEach(function (_value, key) {
-			var lower = key.toLowerCase();
-			for (var i = 0; i < INSPECTOR_SENSITIVE_PARAMS.length; i++) {
-				if (lower.indexOf(INSPECTOR_SENSITIVE_PARAMS[i]) !== -1) {
-					params.set(key, '[REDACTED]');
-					changed = true;
-					break;
-				}
+			if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) {
+				keysToRedact.push(key);
 			}
 		});
-
-		if (changed) {
+		if (keysToRedact.length > 0) {
+			var uniqueKeys = new Set(keysToRedact);
+			uniqueKeys.forEach(function (k) {
+				params.set(k, '[REDACTED]');
+			});
 			url.search = params.toString();
+			changed = true;
 		}
 
-		var result = url.toString();
+		if (url.hash && url.hash.indexOf('=') !== -1) {
+			var hashParams = new URLSearchParams(url.hash.slice(1));
+			var hashKeysToRedact = [];
+			hashParams.forEach(function (_value, key) {
+				if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) {
+					hashKeysToRedact.push(key);
+				}
+			});
+			if (hashKeysToRedact.length > 0) {
+				var uniqueHashKeys = new Set(hashKeysToRedact);
+				uniqueHashKeys.forEach(function (hk) {
+					hashParams.set(hk, '[REDACTED]');
+				});
+				url.hash = '#' + hashParams.toString();
+				changed = true;
+			}
+		}
+
+		if (isRelative && !changed) {
+			return urlStr;
+		}
+
+		var result;
+		if (isRelative) {
+			result = isProtocolRelative
+				? '//' + url.host + url.pathname + url.search + url.hash
+				: url.pathname + url.search + url.hash;
+		} else {
+			result = url.toString();
+		}
+
 		if (hasPayloadPlaceholder) {
 			result = result.replace(/TEMP_PAYLOAD/g, '{PAYLOAD}');
 		}
@@ -73,6 +166,151 @@ function inspectorRedactUrl(urlStr) {
 	} catch (_e) {
 		return urlStr;
 	}
+}
+
+function inspectorRedactJsonBody(body) {
+	if (!body) return body;
+	var trimmed = body.trimStart();
+	if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+		return body;
+	}
+	var parsed;
+	try {
+		parsed = JSON.parse(body);
+	} catch (_e) {
+		return body;
+	}
+	var changed = false;
+	var visit = function (node) {
+		if (Array.isArray(node)) {
+			return node.map(visit);
+		}
+		if (node && typeof node === 'object') {
+			var out = {};
+			var entries = Object.entries(node);
+			for (var i = 0; i < entries.length; i++) {
+				var key = entries[i][0];
+				var val = entries[i][1];
+				if (INSPECTOR_SKIP_REDACT_KEYS.has(key)) continue;
+				if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) {
+					out[key] = '[REDACTED]';
+					changed = true;
+				} else {
+					out[key] = visit(val);
+				}
+			}
+			return out;
+		}
+		return node;
+	};
+	var redacted = visit(parsed);
+	return changed ? JSON.stringify(redacted) : body;
+}
+
+function inspectorRedactFormBody(body) {
+	if (!body) return body;
+	var params = new URLSearchParams(body);
+	var keysToRedact = [];
+	params.forEach(function (_value, key) {
+		if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) {
+			keysToRedact.push(key);
+		}
+	});
+	if (keysToRedact.length === 0) return body;
+	var uniqueKeys = new Set(keysToRedact);
+	uniqueKeys.forEach(function (k) {
+		params.set(k, '[REDACTED]');
+	});
+	return params.toString();
+}
+
+function inspectorExtractSecretValues(headers, urlStr) {
+	var found = new Set();
+	var addCandidate = function (raw) {
+		if (!raw) return;
+		var trimmed = String(raw).trim();
+		if (trimmed.length >= INSPECTOR_MIN_SECRET_SCRUB_LENGTH && trimmed !== '[REDACTED]') {
+			found.add(trimmed);
+		}
+	};
+	var collectHeader = function (key, value) {
+		if (!inspectorIsSensitiveHeaderName(key)) return;
+		var val = String(value == null ? '' : value).trim();
+		addCandidate(val);
+		var lower = key.toLowerCase();
+		if (lower === 'authorization' || lower === 'proxy-authorization') {
+			var spaceIdx = val.indexOf(' ');
+			if (spaceIdx > 0) {
+				addCandidate(val.slice(spaceIdx + 1));
+			}
+		} else if (lower === 'cookie' || lower === 'set-cookie') {
+			var parts = val.split(';');
+			var limit = lower === 'set-cookie' ? 1 : parts.length;
+			for (var i = 0; i < limit; i++) {
+				var part = parts[i].trim();
+				var eqIdx = part.indexOf('=');
+				if (eqIdx > 0) {
+					var attrName = part.slice(0, eqIdx).trim().toLowerCase();
+					if (lower === 'cookie' || !INSPECTOR_SET_COOKIE_ATTR_NAMES.has(attrName)) {
+						addCandidate(part.slice(eqIdx + 1));
+					}
+				}
+			}
+		}
+	};
+	if (headers) {
+		if (typeof headers.forEach === 'function') {
+			headers.forEach(function (value, key) { collectHeader(key, value); });
+		} else {
+			var keys = Object.keys(headers);
+			for (var j = 0; j < keys.length; j++) {
+				collectHeader(keys[j], headers[keys[j]]);
+			}
+		}
+	}
+	if (urlStr) {
+		try {
+			var tempUrlStr = urlStr.indexOf('{PAYLOAD}') !== -1 ? urlStr.replace(/\{PAYLOAD\}/g, 'TEMP_PAYLOAD') : urlStr;
+			var url;
+			try {
+				url = new URL(tempUrlStr);
+			} catch (_e0) {
+				url = new URL(tempUrlStr, 'https://redaction.invalid');
+			}
+			if (url.password) {
+				addCandidate(url.password);
+				try {
+					var decodedPwd = decodeURIComponent(url.password);
+					if (decodedPwd !== url.password) addCandidate(decodedPwd);
+				} catch (_e1) {}
+			}
+			url.searchParams.forEach(function (value, key) {
+				if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) addCandidate(value);
+			});
+			if (url.hash && url.hash.indexOf('=') !== -1) {
+				var hashParams = new URLSearchParams(url.hash.slice(1));
+				hashParams.forEach(function (value, key) {
+					if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) addCandidate(value);
+				});
+			}
+		} catch (_e2) {}
+	}
+	return Array.from(found).sort(function (a, b) { return b.length - a.length; });
+}
+
+function inspectorScrubSecretValues(text, secrets) {
+	if (!text || !secrets || secrets.length === 0) return text;
+	var out = text;
+	for (var i = 0; i < secrets.length; i++) {
+		var secret = secrets[i];
+		if (!secret || secret.length < INSPECTOR_MIN_SECRET_SCRUB_LENGTH || secret === '[REDACTED]') continue;
+		out = out.split(secret).join('[REDACTED]');
+		var encoded = encodeURIComponent(secret);
+		if (encoded !== secret) {
+			out = out.split(encoded).join('[REDACTED]');
+		}
+	}
+	return out;
 }
 
 function shellQuote(value) {
@@ -83,7 +321,7 @@ function shellQuote(value) {
 			var ch = str[i];
 			var code = str.charCodeAt(i);
 			if (ch === '\\') out += '\\\\';
-			else if (ch === "'") out += "\\'";
+			else if (ch === "'") out += '\\x27';
 			else if (ch === '\r') out += '\\r';
 			else if (ch === '\n') out += '\\n';
 			else if (ch === '\t') out += '\\t';
@@ -156,7 +394,9 @@ function inspectorStripDefaultPortFromUrl(urlStr) {
 
 function buildCurlCommand(exchange, options) {
 	var req = exchange.request;
-	var parts = ['curl', '-i'];
+	var method = String(req.method || 'GET').trim() || 'GET';
+	var isHead = method === 'HEAD';
+	var parts = isHead ? ['curl', '-I', '-g'] : ['curl', '-i', '-g'];
 
 	if (options && options.followRedirect === true) {
 		parts.push('-L');
@@ -167,8 +407,7 @@ function buildCurlCommand(exchange, options) {
 		parts.push('--path-as-is');
 	}
 
-	var method = String(req.method || 'GET').trim() || 'GET';
-	if (method !== 'GET') {
+	if (method !== 'GET' && !isHead) {
 		if (/^[A-Za-z0-9_-]+$/.test(method)) {
 			parts.push('-X', method);
 		} else {
@@ -235,6 +474,9 @@ function formatRawHttpRequest(request) {
 		if (!name || !name.trim()) continue;
 		lines.push(name + ': ' + headers[name]);
 	}
+	if (request.headersTruncated) {
+		lines.push('[... request headers truncated ...]');
+	}
 	if (request.body !== undefined && request.body !== '') {
 		lines.push('');
 		lines.push(String(request.body));
@@ -263,6 +505,9 @@ function formatRawHttpResponse(response) {
 		var name = headerKeys[i];
 		if (!name || !name.trim()) continue;
 		lines.push(name + ': ' + headers[name]);
+	}
+	if (response.headersTruncated) {
+		lines.push('[... response headers truncated ...]');
 	}
 	lines.push('');
 	if (response.body) {
@@ -478,13 +723,27 @@ function buildFallbackExchange(item, options) {
 		headers[hit.headerName] = hit.headerValue == null ? '' : hit.headerValue;
 	}
 
+	var secretValues = inspectorExtractSecretValues(headers, reqUrl);
+	var sanitizedBody = body;
+	if (sanitizedBody !== undefined && sanitizedBody !== '') {
+		sanitizedBody = inspectorRedactJsonBody(sanitizedBody);
+		var hKeys = Object.keys(headers);
+		for (var m = 0; m < hKeys.length; m++) {
+			if (hKeys[m].toLowerCase() === 'content-type' && String(headers[hKeys[m]]).toLowerCase().indexOf('application/x-www-form-urlencoded') !== -1) {
+				sanitizedBody = inspectorRedactFormBody(sanitizedBody);
+				break;
+			}
+		}
+		sanitizedBody = inspectorScrubSecretValues(sanitizedBody, secretValues);
+	}
+
 	var request = {
 		method: method,
 		url: inspectorRedactUrl(reqUrl),
 		headers: inspectorRedactHeaders(headers),
 	};
-	if (body !== undefined && body !== '') {
-		request.body = body;
+	if (sanitizedBody !== undefined && sanitizedBody !== '') {
+		request.body = sanitizedBody;
 	}
 	return { request: request, response: null };
 }

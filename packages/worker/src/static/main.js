@@ -512,14 +512,15 @@ function renderReport(results, falsePositiveMode = false) {
 		const statusCellHtml = eff.bypassed
 			? `${safeEffStatus}<div class='bypass-orig-status' title='Initially blocked with ${safeBaseStatus}, bypassed with ${safeEffStatus}'>was ${safeBaseStatus}</div>`
 			: safeEffStatus;
-		const rowAriaLabel = `Inspect ${r.category ?? ''} ${r.method ?? ''} status ${eff.bypassed ? `${r.status} bypassed to ${eff.status}` : eff.status ?? ''}`;
+		const inspectAriaLabel = `Inspect ${r.category ?? ''} ${r.method ?? ''} status ${eff.bypassed ? `${r.status} bypassed to ${eff.status}` : eff.status ?? ''}`;
+		const inspectBtn = `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1 ms-2 inspect-row-btn" data-inspect-index="${idx}" title="Inspect HTTP request, response and curl command" aria-label="${escapeHtml(inspectAriaLabel)}">🔍 Inspect</button>`;
 		html +=
-			`<tr data-result-index='${idx}' data-status='${safeEffStatus}' data-baseline-status='${safeBaseStatus}'${uaAttr}${ipAttr}${hostPortAttr} class='${rowClass}' tabindex='0' role='button' aria-label='${escapeHtml(rowAriaLabel)}'>` +
+			`<tr data-result-index='${idx}' data-status='${safeEffStatus}' data-baseline-status='${safeBaseStatus}'${uaAttr}${ipAttr}${hostPortAttr} class='${rowClass}'>` +
 			`<td data-label='Category'>${escapeHtml(String(r.category ?? ''))}</td>` +
 			`<td class='text-center' data-label='Method'>${escapeHtml(String(r.method ?? ''))}</td>` +
 			`<td class='${status_class} text-center' data-label='Status' data-sort-value='${safeEffStatus}'>${statusCellHtml}</td>` +
 			`<td class='text-center' data-label='Response Time'>${escapeHtml(String(responseTime))}ms</td>` +
-			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${redirectBadge}${challengeBadge}${baselineBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
+			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${inspectBtn}${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${redirectBadge}${challengeBadge}${baselineBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
 			`</tr>`;
 	}
 	html += `</tbody></table>`;
@@ -2490,13 +2491,7 @@ function initApp() {
 				filterResultsTableByStatus();
 			}
 		});
-		const openRowInspectorFromEvent = function (e) {
-			const target = e.target;
-			if (!target || typeof target.closest !== 'function') return;
-			if (target.closest('button, a, input, label, select, textarea')) return;
-			const row = target.closest('tr[data-result-index]');
-			if (!row) return;
-			const idx = Number(row.getAttribute('data-result-index'));
+		const openInspectorByIndex = function (idx) {
 			const list = typeof window !== 'undefined' ? window._lastRenderedResults : null;
 			if (!Array.isArray(list) || !Number.isInteger(idx) || idx < 0 || idx >= list.length) return;
 			const item = list[idx];
@@ -2506,20 +2501,21 @@ function initApp() {
 			openRequestInspector(item, { targetUrl, followRedirect, falsePositiveMode });
 		};
 		resultsDiv.addEventListener('click', function (e) {
+			const target = e.target;
+			if (!target || typeof target.closest !== 'function') return;
+			const inspectBtn = target.closest('button.inspect-row-btn');
+			if (inspectBtn) {
+				openInspectorByIndex(Number(inspectBtn.getAttribute('data-inspect-index')));
+				return;
+			}
+			if (target.closest('button, a, input, label, select, textarea')) return;
 			if (typeof window !== 'undefined' && window.getSelection) {
 				const sel = window.getSelection();
 				if (sel && String(sel.toString()).length > 0) return;
 			}
-			openRowInspectorFromEvent(e);
-		});
-		resultsDiv.addEventListener('keydown', function (e) {
-			if (e.key !== 'Enter' && e.key !== ' ') return;
-			const target = e.target;
-			if (!target || typeof target.closest !== 'function') return;
-			if (target.closest('button, a, input, label, select, textarea')) return;
-			if (!target.closest('tr[data-result-index]')) return;
-			e.preventDefault();
-			openRowInspectorFromEvent(e);
+			const row = target.closest('tr[data-result-index]');
+			if (!row) return;
+			openInspectorByIndex(Number(row.getAttribute('data-result-index')));
 		});
 	}
 }
@@ -2714,6 +2710,7 @@ function exportAsSARIF(session) {
 function exportAsJSON(session, includeAnalysis) {
 	const exportData = {
 		...session,
+		results: stripExchangeFromResults(session.results),
 		exportedAt: new Date().toISOString(),
 		version: '1.0.0',
 	};
@@ -3734,7 +3731,9 @@ function exportBatchResults(format = 'json') {
 	const summary = generateBatchSummary(currentBatchJob.results);
 	const exportData = {
 		summary,
-		results: currentBatchJob.results,
+		results: currentBatchJob.results.map((r) =>
+			Array.isArray(r.results) ? { ...r, results: stripExchangeFromResults(r.results) } : r,
+		),
 		exportedAt: new Date().toISOString(),
 		version: '1.0.0',
 	};
@@ -4065,6 +4064,7 @@ function openRequestInspector(item, options) {
 
 	const curlPre = document.getElementById('inspectorCurlPre');
 	const redactedNote = document.getElementById('inspectorRedactedNote');
+	const truncatedNote = document.getElementById('inspectorTruncatedNote');
 	const reqNote = document.getElementById('inspectorReqNote');
 	const reqPre = document.getElementById('inspectorRequestPre');
 	const finalUrlNote = document.getElementById('inspectorFinalUrlNote');
@@ -4096,6 +4096,19 @@ function openRequestInspector(item, options) {
 		if (redactedNote) {
 			const hasRedacted = currentCurlText.indexOf('[REDACTED]') !== -1 || currentCurlText.indexOf('%5BREDACTED%5D') !== -1;
 			redactedNote.style.display = hasRedacted ? '' : 'none';
+		}
+		if (truncatedNote) {
+			const reqObj = (v.exchange && v.exchange.request) || {};
+			const truncParts = [];
+			if (reqObj.headersTruncated) truncParts.push('headers');
+			if (reqObj.bodyTruncated) truncParts.push('body');
+			if (truncParts.length > 0) {
+				truncatedNote.textContent = `Warning: curl command is incomplete because captured request ${truncParts.join(' and ')} were truncated.`;
+				truncatedNote.style.display = '';
+			} else {
+				truncatedNote.textContent = '';
+				truncatedNote.style.display = 'none';
+			}
 		}
 
 		currentReqText = formatRawHttpRequest(v.exchange.request);

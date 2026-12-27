@@ -1,5 +1,12 @@
 import type { AuditResultItem, HttpExchangeSnapshot, HttpRequestSnapshot, HttpResponseSnapshot } from '../reports/types';
-import { redactHeaders, redactUrl } from './payload-utils';
+import {
+	redactHeaders,
+	redactUrl,
+	redactJsonBody,
+	redactFormBody,
+	extractSecretValues,
+	scrubSecretValues,
+} from './payload-utils';
 
 export interface NormalizedBypassHit {
 	kind: 'ua' | 'ip' | 'host-port';
@@ -59,7 +66,7 @@ export function shellQuote(value: string): string {
 			const ch = str[i];
 			const code = str.charCodeAt(i);
 			if (ch === '\\') out += '\\\\';
-			else if (ch === "'") out += "\\'";
+			else if (ch === "'") out += '\\x27';
 			else if (ch === '\r') out += '\\r';
 			else if (ch === '\n') out += '\\n';
 			else if (ch === '\t') out += '\\t';
@@ -136,7 +143,9 @@ export function buildCurlCommand(
 	options?: { followRedirect?: boolean },
 ): string {
 	const req = exchange.request;
-	const parts: string[] = ['curl', '-i'];
+	const method = String(req.method || 'GET').trim() || 'GET';
+	const isHead = method === 'HEAD';
+	const parts: string[] = isHead ? ['curl', '-I', '-g'] : ['curl', '-i', '-g'];
 
 	if (options?.followRedirect === true) {
 		parts.push('-L');
@@ -147,8 +156,7 @@ export function buildCurlCommand(
 		parts.push('--path-as-is');
 	}
 
-	const method = String(req.method || 'GET').trim() || 'GET';
-	if (method !== 'GET') {
+	if (method !== 'GET' && !isHead) {
 		if (/^[A-Za-z0-9_-]+$/.test(method)) {
 			parts.push('-X', method);
 		} else {
@@ -213,6 +221,9 @@ export function formatRawHttpRequest(request: HttpRequestSnapshot): string {
 		if (!name || !name.trim()) continue;
 		lines.push(`${name}: ${value}`);
 	}
+	if (request.headersTruncated) {
+		lines.push('[... request headers truncated ...]');
+	}
 	if (request.body !== undefined && request.body !== '') {
 		lines.push('');
 		lines.push(String(request.body));
@@ -242,6 +253,9 @@ export function formatRawHttpResponse(response: HttpResponseSnapshot | null | un
 	for (const [name, value] of Object.entries(headers)) {
 		if (!name || !name.trim()) continue;
 		lines.push(`${name}: ${value}`);
+	}
+	if (response.headersTruncated) {
+		lines.push('[... response headers truncated ...]');
 	}
 	lines.push('');
 	if (response.body) {
@@ -489,11 +503,22 @@ export function buildFallbackExchange(
 		headers[options.hit.headerName] = options.hit.headerValue ?? '';
 	}
 
+	const secretValues = extractSecretValues(headers, reqUrl);
+	let sanitizedBody = body;
+	if (sanitizedBody !== undefined && sanitizedBody !== '') {
+		sanitizedBody = redactJsonBody(sanitizedBody);
+		const contentTypeKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-type');
+		if (contentTypeKey && headers[contentTypeKey].toLowerCase().includes('application/x-www-form-urlencoded')) {
+			sanitizedBody = redactFormBody(sanitizedBody);
+		}
+		sanitizedBody = scrubSecretValues(sanitizedBody, secretValues);
+	}
+
 	const request: HttpRequestSnapshot = {
 		method,
 		url: redactUrl(reqUrl),
 		headers: redactHeaders(headers),
-		...(body !== undefined && body !== '' ? { body } : {}),
+		...(sanitizedBody !== undefined && sanitizedBody !== '' ? { body: sanitizedBody } : {}),
 	};
 	return { request, response: null };
 }

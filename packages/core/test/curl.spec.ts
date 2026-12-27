@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as fc from 'fast-check';
 import {
 	shellQuote,
@@ -14,19 +18,49 @@ describe('shellQuote', () => {
 		expect(shellQuote("$(whoami)`id`;ls|cat")).toBe("'$(whoami)`id`;ls|cat'");
 	});
 
-	it('uses ANSI-C quoting for strings containing control characters', () => {
+	it('uses ANSI-C quoting for strings containing control characters and encodes single quotes as \\x27', () => {
 		expect(shellQuote('line1\nline2')).toBe("$'line1\\nline2'");
 		expect(shellQuote('a\r\nb\tc\0d')).toBe("$'a\\r\\nb\\tc\\x00d'");
-		expect(shellQuote("x'y\\z\x7f")).toBe("$'x\\'y\\\\z\\x7f'");
+		expect(shellQuote("x'y\\z\x7f\n")).toBe("$'x\\x27y\\\\z\\x7f\\n'");
+		const injected = shellQuote("x\n'; echo INJECTED_MARKER; #");
+		expect(injected).toBe("$'x\\n\\x27; echo INJECTED_MARKER; #'");
+		// Inside $'...' there must be no raw single quotes other than the opening/closing delimiters
+		expect(injected.slice(2, -1)).not.toContain("'");
 	});
 
-	it('never emits raw control characters for any arbitrary string (property-based)', () => {
+	it('never executes injected commands in POSIX sh / dash and preserves value in bash', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'waf-curl-quote-'));
+		const marker = join(dir, 'pwned');
+		try {
+			const payload = `x\n'; touch ${marker}; echo INJECTED_MARKER; #`;
+			const quoted = shellQuote(payload);
+			for (const shellPath of ['/bin/sh', '/bin/dash']) {
+				if (!existsSync(shellPath)) continue;
+				const out = execFileSync(shellPath, ['-c', `printf '%s' ${quoted}`], { encoding: 'utf8' });
+				expect(existsSync(marker)).toBe(false);
+				// Either the shell supports $'...' and prints payload verbatim, or treats it as literal text without executing
+				expect(out === payload || out.includes('\\x27')).toBe(true);
+			}
+			if (existsSync('/bin/bash')) {
+				const out = execFileSync('/bin/bash', ['-c', `printf '%s' ${quoted}`], { encoding: 'utf8' });
+				expect(existsSync(marker)).toBe(false);
+				expect(out).toBe(payload);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('never emits raw control characters or inner single quotes in $... (property-based)', () => {
 		fc.assert(
 			fc.property(fc.string(), (input) => {
 				const quoted = shellQuote(input);
 				expect(quoted).not.toMatch(/[\x00-\x1f\x7f]/);
 				expect(quoted.startsWith("'") || quoted.startsWith("$'")).toBe(true);
 				expect(quoted.endsWith("'")).toBe(true);
+				if (quoted.startsWith("$'")) {
+					expect(quoted.slice(2, -1)).not.toContain("'");
+				}
 			}),
 			{ numRuns: 300 },
 		);
@@ -34,7 +68,7 @@ describe('shellQuote', () => {
 });
 
 describe('buildCurlCommand', () => {
-	it('builds GET command without -X GET', () => {
+	it('builds GET command with -g and without -X GET', () => {
 		const cmd = buildCurlCommand({
 			request: {
 				method: 'GET',
@@ -42,7 +76,36 @@ describe('buildCurlCommand', () => {
 				headers: {},
 			},
 		});
-		expect(cmd).toBe("curl -i 'https://example.com/api?test=1'");
+		expect(cmd).toBe("curl -i -g 'https://example.com/api?test=1'");
+	});
+
+	it('disables curl globbing with -g for URLs containing [] or {}', () => {
+		const cmd = buildCurlCommand({
+			request: {
+				method: 'GET',
+				url: 'https://example.com/api?filter[name]=x&range=a[1-3]&set={a,b}',
+				headers: {},
+			},
+		});
+		expect(cmd).toBe("curl -i -g 'https://example.com/api?filter[name]=x&range=a[1-3]&set={a,b}'");
+	});
+
+	it('uses -I instead of -i -X HEAD for HEAD requests', () => {
+		const cmd = buildCurlCommand({
+			request: {
+				method: 'HEAD',
+				url: 'https://example.com/health',
+				headers: {},
+			},
+		});
+		expect(cmd).toBe("curl -I -g 'https://example.com/health'");
+		expect(cmd).not.toContain('-X HEAD');
+
+		const followCmd = buildCurlCommand(
+			{ request: { method: 'HEAD', url: 'https://example.com/health', headers: {} } },
+			{ followRedirect: true },
+		);
+		expect(followCmd).toBe("curl -I -g -L 'https://example.com/health'");
 	});
 
 	it('builds POST JSON and form-urlencoded commands with --data-raw', () => {
@@ -55,7 +118,7 @@ describe('buildCurlCommand', () => {
 			},
 		});
 		expect(jsonCmd).toBe(
-			`curl -i -X POST -H 'Content-Type: application/json' -H 'X-Test: 1' --data-raw '{"test":"union select"}' 'https://example.com/api'`,
+			`curl -i -g -X POST -H 'Content-Type: application/json' -H 'X-Test: 1' --data-raw '{"test":"union select"}' 'https://example.com/api'`,
 		);
 
 		const formCmd = buildCurlCommand({
@@ -67,7 +130,7 @@ describe('buildCurlCommand', () => {
 			},
 		});
 		expect(formCmd).toBe(
-			`curl -i -X PUT -H 'Content-Type: application/x-www-form-urlencoded' --data-raw 'test=abc' 'https://example.com/items'`,
+			`curl -i -g -X PUT -H 'Content-Type: application/x-www-form-urlencoded' --data-raw 'test=abc' 'https://example.com/items'`,
 		);
 	});
 
@@ -82,7 +145,7 @@ describe('buildCurlCommand', () => {
 			},
 			{ followRedirect: true },
 		);
-		expect(uaCmd).toContain('curl -i -L -X DELETE');
+		expect(uaCmd).toContain('curl -i -g -L -X DELETE');
 		expect(uaCmd).toContain(`-H 'User-Agent: Googlebot/2.1 (+http://www.google.com/bot.html)'`);
 
 		const ipCmd = buildCurlCommand({
@@ -101,7 +164,7 @@ describe('buildCurlCommand', () => {
 				headers: { Host: 'example.com:443' },
 			},
 		});
-		expect(hostCmd).toBe(`curl -i -H 'Host: example.com:443' 'https://example.com/api'`);
+		expect(hostCmd).toBe(`curl -i -g -H 'Host: example.com:443' 'https://example.com/api'`);
 
 		const httpHostCmd = buildCurlCommand({
 			request: {
@@ -110,7 +173,7 @@ describe('buildCurlCommand', () => {
 				headers: { Host: 'example.com:80' },
 			},
 		});
-		expect(httpHostCmd).toBe(`curl -i --path-as-is -H 'Host: example.com:80' 'http://example.com/api/..%2fetc/passwd'`);
+		expect(httpHostCmd).toBe(`curl -i -g --path-as-is -H 'Host: example.com:80' 'http://example.com/api/..%2fetc/passwd'`);
 	});
 
 	it('adds --resolve for IPv4 and IPv6 originIpOverride', () => {
@@ -204,28 +267,32 @@ describe('buildCurlCommand', () => {
 });
 
 describe('formatRawHttpRequest / formatRawHttpResponse', () => {
-	it('formats raw HTTP request and response with truncation markers', () => {
+	it('formats raw HTTP request and response with header and body truncation markers', () => {
 		const reqText = formatRawHttpRequest({
 			method: 'POST',
 			url: 'https://example.com/api/..%2fadmin?x=1',
 			headers: { 'Content-Type': 'application/json' },
+			headersTruncated: true,
 			body: '{"a":1}',
 			bodyTruncated: true,
 		});
 		expect(reqText).toContain('POST /api/..%2fadmin?x=1 HTTP/1.1');
 		expect(reqText).toContain('Host: example.com');
 		expect(reqText).toContain('Content-Type: application/json');
+		expect(reqText).toContain('[... request headers truncated ...]');
 		expect(reqText).toContain('[... request body truncated ...]');
 
 		const respText = formatRawHttpResponse({
 			status: 200,
 			statusText: 'OK',
 			headers: { 'Content-Type': 'text/plain' },
+			headersTruncated: true,
 			body: 'hello',
 			bodyTruncated: true,
 		});
 		expect(respText).toContain('HTTP/1.1 200 OK');
 		expect(respText).toContain('Content-Type: text/plain');
+		expect(respText).toContain('[... response headers truncated ...]');
 		expect(respText).toContain('hello');
 		expect(respText).toContain('[... response body truncated ...]');
 	});
