@@ -964,13 +964,21 @@ describe('WAF Checker API', () => {
 				style: {} as Record<string, string>,
 				attributes: {} as Record<string, string>,
 				children: [] as any[],
+				listeners: {} as Record<string, Function[]>,
 				parentElement: null as any,
+				focusCount: 0,
+				isConnected: true,
 				_text: '',
 				get textContent() { return this._text; },
 				set textContent(v: string) { this._text = String(v); },
 				get innerHTML() { return ''; },
 				set innerHTML(_v: string) { innerHtmlWrites++; },
 				get firstChild() { return this.children[0] || null; },
+				focus() { this.focusCount++; },
+				addEventListener(event: string, handler: Function) {
+					this.listeners[event] = this.listeners[event] || [];
+					this.listeners[event].push(handler);
+				},
 				appendChild(child: any) {
 					child.parentElement = this;
 					this.children.push(child);
@@ -1100,6 +1108,15 @@ describe('WAF Checker API', () => {
 		expect(elMap.get('helpDetailExamplesWrap').style.display).toBe('');
 		expect(elMap.get('helpDetailExamples').children.some((c: any) => c.textContent.includes("<script>alert('xss')</script>"))).toBe(true);
 		expect(elMap.get('helpDetailNoteWrap').style.display).toBe('');
+
+		// Closing the modal via hidden.bs.modal restores focus to the triggering button once
+		const modalEl = elMap.get('helpDetailModal');
+		expect(modalEl.listeners['hidden.bs.modal']).toHaveLength(1);
+		expect(xssTipBtn.focusCount).toBe(0);
+		modalEl.listeners['hidden.bs.modal'][0]();
+		expect(xssTipBtn.focusCount).toBe(1);
+		modalEl.listeners['hidden.bs.modal'][0]();
+		expect(xssTipBtn.focusCount).toBe(1);
 
 		// Open Redirect includes path payloads in badge
 		expect(openHelpModal('category', 'Open Redirect')).toBe(true);

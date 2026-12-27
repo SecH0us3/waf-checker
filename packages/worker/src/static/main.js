@@ -4270,6 +4270,7 @@ function openRequestInspector(item, options) {
 }
 
 let helpTipListenerAttached = false;
+let lastHelpTriggerEl = null;
 
 function appendHelpTipButton(formCheck, kind, key, doc) {
 	if (!formCheck || !doc || typeof document === 'undefined' || typeof document.createElement !== 'function') return;
@@ -4315,12 +4316,27 @@ function attachHelpButtons() {
 	}
 }
 
-function openHelpModal(kind, key) {
+function openHelpModal(kind, key, triggerEl) {
 	if (typeof document === 'undefined' || typeof getHelpDoc !== 'function') return false;
 	const doc = getHelpDoc(kind, key);
 	if (!doc) return false;
 	const modalEl = document.getElementById('helpDetailModal');
 	if (!modalEl) return false;
+
+	lastHelpTriggerEl =
+		triggerEl ||
+		(document.activeElement && typeof document.activeElement.focus === 'function' ? document.activeElement : null);
+
+	if (!modalEl.__helpFocusRestoreBound && typeof modalEl.addEventListener === 'function') {
+		modalEl.addEventListener('hidden.bs.modal', function () {
+			const target = lastHelpTriggerEl;
+			lastHelpTriggerEl = null;
+			if (target && typeof target.focus === 'function' && target.isConnected !== false) {
+				target.focus();
+			}
+		});
+		modalEl.__helpFocusRestoreBound = true;
+	}
 
 	const titleEl = document.getElementById('helpDetailTitle');
 	if (titleEl) titleEl.textContent = String(doc.title || '');
@@ -4384,7 +4400,7 @@ function handleHelpTipClick(e) {
 	if (typeof e.stopPropagation === 'function') e.stopPropagation();
 	const kind = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-help-kind') : btn.dataset && btn.dataset.helpKind;
 	const key = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-help-key') : btn.dataset && btn.dataset.helpKey;
-	openHelpModal(kind, key);
+	openHelpModal(kind, key, btn);
 	return true;
 }
 
