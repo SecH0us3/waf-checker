@@ -38,6 +38,15 @@ export interface HttpExchangeSnapshot {
 	response: HttpResponseSnapshot;
 }
 
+/** Cache-hit metadata detected from CDN / reverse-proxy response headers. */
+export interface CacheHitInfo {
+	hit: true;
+	/** Primary cache indicator header, e.g. "cf-cache-status: HIT" or "x-cache: Hit from cloudfront". */
+	indicator: string;
+	/** Parsed Age header value in seconds, when > 0. */
+	ageSeconds?: number;
+}
+
 export interface AuditResultItem {
 	category: string;
 	payload: string;
@@ -87,6 +96,8 @@ export interface AuditResultItem {
 	severityScore?: number;
 	/** Optional redacted HTTP request/response snapshot for the initial request. */
 	exchange?: HttpExchangeSnapshot;
+	/** Cache-hit metadata detected from the initial response headers. */
+	cacheHit?: CacheHitInfo;
 }
 
 /** A single legitimate identity that turned a blocked request into a non-blocked one. */
@@ -101,6 +112,8 @@ export interface UserAgentBypassHit {
 	verdict: 'passed' | 'exposed';
 	/** Optional redacted HTTP request/response snapshot for this bypass hit. */
 	exchange?: HttpExchangeSnapshot;
+	/** Cache-hit metadata detected from this bypass hit's response headers. */
+	cacheHit?: CacheHitInfo;
 }
 
 /** Result of replaying a blocked (403) request under trusted User-Agents. */
@@ -127,6 +140,8 @@ export interface IpHeaderBypassHit {
 	verdict: 'passed' | 'exposed';
 	/** Optional redacted HTTP request/response snapshot for this bypass hit. */
 	exchange?: HttpExchangeSnapshot;
+	/** Cache-hit metadata detected from this bypass hit's response headers. */
+	cacheHit?: CacheHitInfo;
 }
 
 /** Result of replaying a blocked request under trusted IP/proxy headers. */
@@ -149,6 +164,8 @@ export interface HostPortBypassHit {
 	verdict: 'passed' | 'exposed';
 	/** Optional redacted HTTP request/response snapshot for this bypass hit. */
 	exchange?: HttpExchangeSnapshot;
+	/** Cache-hit metadata detected from this bypass hit's response headers. */
+	cacheHit?: CacheHitInfo;
 }
 
 /** Result of replaying a blocked request with an explicit default port in the Host header. */

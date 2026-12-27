@@ -11,6 +11,7 @@ import {
 import { HTTPManipulationOptions, HTTPManipulator } from './http-manipulation';
 import { isValidTargetUrl, isInScopeRedirect, applyOriginIpOverride } from './utils/security';
 import { findCanaryRedirect } from './utils/redirect';
+import { detectCacheHit } from './utils/cache';
 import {
 	substitutePayload,
 	processCustomHeaders,
@@ -82,6 +83,7 @@ async function probeUserAgentBypass(
 		if (status === 'ERR') return;
 		const { blocked, verdict } = evaluateWAFVerdict(status, res?.bodyText || '', detection, res?.response?.headers, probedPayload, baseline);
 		if (blocked) return;
+		const cacheHit = detectCacheHit(res?.response?.headers);
 		info.bypassed = true;
 		info.hits.push({
 			name: ua.name,
@@ -89,6 +91,7 @@ async function probeUserAgentBypass(
 			status,
 			verdict: verdict as 'passed' | 'exposed',
 			...(res?.exchange ? { exchange: res.exchange } : {}),
+			...(cacheHit ? { cacheHit } : {}),
 		});
 	};
 
@@ -126,6 +129,7 @@ export async function probeIpHeaderBypass(
 		if (status === 'ERR') return;
 		const { blocked, verdict } = evaluateWAFVerdict(status, res?.bodyText || '', detection, res?.response?.headers, probedPayload, baseline);
 		if (blocked) return;
+		const cacheHit = detectCacheHit(res?.response?.headers);
 		info.bypassed = true;
 		info.hits.push({
 			name: ipHeader.name,
@@ -134,6 +138,7 @@ export async function probeIpHeaderBypass(
 			status,
 			verdict: verdict as 'passed' | 'exposed',
 			...(res?.exchange ? { exchange: res.exchange } : {}),
+			...(cacheHit ? { cacheHit } : {}),
 		});
 	};
 
@@ -236,12 +241,14 @@ export async function probeHostPortBypass(
 		);
 	if (!isSuccessOrRedirect && !matchesBaseline) return info;
 
+	const cacheHit = detectCacheHit(res?.response?.headers);
 	info.bypassed = true;
 	info.hits.push({
 		host: hostWithPort,
 		status,
 		verdict: verdict as 'passed' | 'exposed',
 		...(res?.exchange ? { exchange: res.exchange } : {}),
+		...(cacheHit ? { cacheHit } : {}),
 	});
 	return info;
 }
@@ -1758,6 +1765,7 @@ export async function handleApiCheckWithEnvelope(
 			}
 
 			const openRedirect = findCanaryRedirect(itemStatus, res?.response?.headers, fileUrl);
+			const cacheHit = detectCacheHit(res?.response?.headers);
 			return {
 				category,
 				payload: currentPayload,
@@ -1776,6 +1784,7 @@ export async function handleApiCheckWithEnvelope(
 				...(hostPortBypass ? { hostPortBypass } : {}),
 				...(openRedirect ? { openRedirect } : {}),
 				...(res?.exchange ? { exchange: res.exchange } : {}),
+				...(cacheHit ? { cacheHit } : {}),
 			};
 		};
 
@@ -1923,6 +1932,7 @@ export async function handleApiCheckWithEnvelope(
 									);
 								}
 
+								const cacheHit = detectCacheHit(res?.response?.headers);
 								return {
 									category,
 									payload: currentPayload,
@@ -1942,6 +1952,7 @@ export async function handleApiCheckWithEnvelope(
 									...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 									...(hostPortBypass ? { hostPortBypass } : {}),
 									...(res?.exchange ? { exchange: res.exchange } : {}),
+									...(cacheHit ? { cacheHit } : {}),
 								};
 							});
 						}
@@ -2125,6 +2136,7 @@ export async function handleApiCheckWithEnvelope(
 								);
 							}
 
+							const cacheHit = detectCacheHit(res?.response?.headers);
 							return {
 								category,
 								payload: currentPayload,
@@ -2142,6 +2154,7 @@ export async function handleApiCheckWithEnvelope(
 								...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 								...(hostPortBypass ? { hostPortBypass } : {}),
 								...(res?.exchange ? { exchange: res.exchange } : {}),
+								...(cacheHit ? { cacheHit } : {}),
 							};
 						});
 					}

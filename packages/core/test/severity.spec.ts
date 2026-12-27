@@ -64,6 +64,80 @@ describe('scoreFinding', () => {
 		expect(severityForScore(9)).toBe('critical');
 		expect(severityForScore(3.9)).toBe('low');
 	});
+
+	it('lowers allow-list bypass severity to medium (5.5) only when every hit is cached', () => {
+		const cached = { hit: true as const, indicator: 'cf-cache-status: HIT', ageSeconds: 120 };
+		expect(
+			scoreFinding(
+				r({
+					status: 403,
+					blocked: true,
+					verdict: 'blocked',
+					userAgentBypass: {
+						bypassed: true,
+						tested: 1,
+						hits: [{ name: 'Googlebot', userAgent: 'Googlebot/2.1', status: 200, verdict: 'exposed', cacheHit: cached }],
+					},
+				}),
+			),
+		).toEqual({ severity: 'medium', score: 5.5, kind: 'allow-list bypass' });
+
+		expect(
+			scoreFinding(
+				r({
+					status: 403,
+					blocked: true,
+					verdict: 'blocked',
+					userAgentBypass: {
+						bypassed: true,
+						tested: 1,
+						hits: [{ name: 'Googlebot', userAgent: 'Googlebot/2.1', status: 200, verdict: 'exposed', cacheHit: cached }],
+					},
+					ipHeaderBypass: {
+						bypassed: true,
+						tested: 1,
+						hits: [{ name: 'XFF', headerName: 'X-Forwarded-For', headerValue: '127.0.0.1', status: 200, verdict: 'exposed' }],
+					},
+				}),
+			),
+		).toEqual({ severity: 'critical', score: 9.5, kind: 'allow-list bypass' });
+	});
+
+	it('lowers regular exposed/passed findings by 3.0 (floor 1.0) on cache hits, leaving open redirects unchanged', () => {
+		const cached = { hit: true as const, indicator: 'cf-cache-status: HIT', ageSeconds: 60 };
+		expect(scoreFinding(r({ cacheHit: cached }))).toEqual({ score: 5.5, kind: 'exposed', severity: 'medium' });
+		expect(scoreFinding(r({ status: 404, verdict: 'passed', cacheHit: cached }))).toEqual({
+			score: 3.0,
+			kind: 'not blocked',
+			severity: 'low',
+		});
+		expect(scoreFinding(r({ category: 'Sensitive Files', cacheHit: cached }))).toEqual({
+			score: 4.5,
+			kind: 'exposed',
+			severity: 'medium',
+		});
+		expect(scoreFinding(r({ category: 'Sensitive Files', status: 404, verdict: 'passed', cacheHit: cached }))).toEqual({
+			score: 2.0,
+			kind: 'not blocked',
+			severity: 'low',
+		});
+		expect(scoreFinding(r({ category: 'Spreadsheet Formula Injection', status: 404, verdict: 'passed', cacheHit: cached }))).toEqual({
+			score: 1.0,
+			kind: 'not blocked',
+			severity: 'low',
+		});
+		expect(
+			scoreFinding(
+				r({
+					category: 'Open Redirect',
+					status: 302,
+					verdict: 'passed',
+					openRedirect: { location: '//evil.com', target: 'evil.com', via: 'location' },
+					cacheHit: cached,
+				}),
+			),
+		).toEqual({ score: 6.0, kind: 'open redirect', severity: 'medium' });
+	});
 });
 
 describe('annotateSeverity', () => {

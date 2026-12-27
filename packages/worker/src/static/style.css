@@ -1955,3 +1955,15 @@ body[data-theme='dark'] .inspector-pre {
 	text-align: left;
 }
 
+.cache-hit-badge {
+	background-color: #e0f2fe;
+	color: #0369a1;
+	border: 1px solid #bae6fd;
+}
+
+body[data-theme='dark'] .cache-hit-badge {
+	background-color: rgba(14, 116, 144, 0.35);
+	color: #bae6fd;
+	border-color: rgba(56, 189, 248, 0.35);
+}
+

@@ -32,6 +32,194 @@ var INSPECTOR_SKIP_REDACT_KEYS = new Set(['__proto__', 'constructor', 'prototype
 var INSPECTOR_SET_COOKIE_ATTR_NAMES = new Set(['path', 'domain', 'expires', 'max-age', 'samesite', 'secure', 'httponly', 'partitioned', 'priority']);
 var INSPECTOR_MIN_SECRET_SCRUB_LENGTH = 4;
 
+var INSPECTOR_MAX_CACHE_INDICATOR_LEN = 128;
+var INSPECTOR_CF_HIT_VALUES = new Set(['HIT', 'STALE', 'REVALIDATED', 'UPDATING']);
+var INSPECTOR_CF_NON_HIT_VALUES = new Set(['MISS', 'DYNAMIC', 'BYPASS', 'EXPIRED', 'NONE']);
+var INSPECTOR_CACHE_STATUS_HEADERS = [
+	'x-cache',
+	'x-cdn-cache-status',
+	'x-varnish-cache',
+	'x-proxy-cache',
+	'x-fastly-cache',
+	'x-sucuri-cache',
+	'x-nginx-cache',
+	'x-litespeed-cache',
+	'x-drupal-cache',
+	'x-cache-status',
+	'cdn-cache-status',
+	'cloudfront-cache-status',
+	'akamai-cache-status',
+];
+var INSPECTOR_CACHE_HIT_SEGMENT_RE = /^(?:tcp_(?:mem_|refresh_)?hit|hit(?:\b|$)|stale\b|revalidated\b|updating\b)/i;
+var INSPECTOR_CACHE_NON_HIT_SEGMENT_RE = /(?:^|[\s_,/-])(?:miss|bypass|pass|dynamic|expired)(?=$|[\s_,/-])/i;
+var INSPECTOR_RFC9211_HIT_RE = /(?:^|;)\s*hit(?:\s*(?:;|$|=))/i;
+var INSPECTOR_RFC9211_NON_HIT_RE = /(?:^|;)\s*fwd\s*=\s*(?:miss|bypass)\b/i;
+
+function inspectorSanitizeCacheIndicator(headerName, rawValue) {
+	var cleanVal = String(rawValue == null ? '' : rawValue)
+		.replace(/[\x00-\x1f\x7f]+/g, ' ')
+		.trim();
+	var combined = headerName + ': ' + cleanVal;
+	if (combined.length <= INSPECTOR_MAX_CACHE_INDICATOR_LEN) {
+		return combined;
+	}
+	return combined.slice(0, INSPECTOR_MAX_CACHE_INDICATOR_LEN - 1) + '…';
+}
+
+function inspectorCreateHeaderLookup(headers) {
+	if (typeof headers.get === 'function') {
+		return function (name) {
+			var v = headers.get(name);
+			return v === null || v === undefined ? undefined : String(v);
+		};
+	}
+	var map = Object.create(null);
+	var keys = Object.keys(headers);
+	for (var i = 0; i < keys.length; i++) {
+		var key = keys[i];
+		var val = headers[key];
+		if (val !== null && val !== undefined) {
+			map[key.toLowerCase()] = String(val);
+		}
+	}
+	return function (name) {
+		return map[name.toLowerCase()];
+	};
+}
+
+function detectCacheHit(headers) {
+	if (!headers || typeof headers !== 'object') {
+		return undefined;
+	}
+	try {
+		var get = inspectorCreateHeaderLookup(headers);
+
+		var ageSeconds = undefined;
+		var ageRaw = get('age');
+		if (ageRaw !== undefined) {
+			var ageTrimmed = ageRaw.trim();
+			if (/^\d+$/.test(ageTrimmed)) {
+				var parsed = parseInt(ageTrimmed, 10);
+				if (Number.isSafeInteger(parsed) && parsed > 0) {
+					ageSeconds = parsed;
+				}
+			}
+		}
+
+		var indicator = undefined;
+		var explicitNonHit = false;
+
+		var cfStatus = get('cf-cache-status');
+		if (cfStatus !== undefined) {
+			var val = cfStatus.trim().toUpperCase();
+			if (INSPECTOR_CF_HIT_VALUES.has(val)) {
+				indicator = inspectorSanitizeCacheIndicator('cf-cache-status', val);
+			} else if (INSPECTOR_CF_NON_HIT_VALUES.has(val)) {
+				explicitNonHit = true;
+			}
+		}
+
+		if (!indicator) {
+			for (var i = 0; i < INSPECTOR_CACHE_STATUS_HEADERS.length; i++) {
+				var name = INSPECTOR_CACHE_STATUS_HEADERS[i];
+				var raw = get(name);
+				if (raw === undefined) continue;
+				var segments = raw.split(',');
+				var matchedHit = false;
+				var matchedNonHit = false;
+				for (var j = 0; j < segments.length; j++) {
+					var trimmed = segments[j].trim();
+					if (!trimmed) continue;
+					if (INSPECTOR_CACHE_HIT_SEGMENT_RE.test(trimmed)) {
+						matchedHit = true;
+						break;
+					}
+					if (INSPECTOR_CACHE_NON_HIT_SEGMENT_RE.test(trimmed)) {
+						matchedNonHit = true;
+					}
+				}
+				if (matchedHit) {
+					indicator = inspectorSanitizeCacheIndicator(name, raw);
+					break;
+				}
+				if (matchedNonHit) {
+					explicitNonHit = true;
+				}
+			}
+		}
+
+		if (!indicator) {
+			var cacheStatus = get('cache-status');
+			if (cacheStatus !== undefined) {
+				if (INSPECTOR_RFC9211_HIT_RE.test(cacheStatus)) {
+					indicator = inspectorSanitizeCacheIndicator('cache-status', cacheStatus);
+				} else if (INSPECTOR_RFC9211_NON_HIT_RE.test(cacheStatus)) {
+					explicitNonHit = true;
+				}
+			}
+		}
+
+		if (!indicator && !explicitNonHit) {
+			var xCacheHits = get('x-cache-hits');
+			if (xCacheHits !== undefined) {
+				var hitSegments = xCacheHits.split(',');
+				for (var k = 0; k < hitSegments.length; k++) {
+					var hitTrimmed = hitSegments[k].trim();
+					if (/^\d+$/.test(hitTrimmed) && parseInt(hitTrimmed, 10) > 0) {
+						indicator = inspectorSanitizeCacheIndicator('x-cache-hits', xCacheHits);
+						break;
+					}
+				}
+			}
+		}
+
+		if (indicator) {
+			return ageSeconds !== undefined ? { hit: true, indicator: indicator, ageSeconds: ageSeconds } : { hit: true, indicator: indicator };
+		}
+		if (!explicitNonHit && ageSeconds !== undefined) {
+			return { hit: true, indicator: 'age: ' + ageSeconds, ageSeconds: ageSeconds };
+		}
+		return undefined;
+	} catch (_e) {
+		return undefined;
+	}
+}
+
+function inspectorHasCloudflareHeaders(headers) {
+	if (!headers || typeof headers !== 'object') return false;
+	try {
+		if (typeof headers.get === 'function') {
+			var cfRay = headers.get('cf-ray');
+			if (cfRay && cfRay.trim().length > 0) return true;
+			var server = headers.get('server');
+			if (server && server.toLowerCase().indexOf('cloudflare') !== -1) return true;
+			return false;
+		}
+		var keys = Object.keys(headers);
+		for (var i = 0; i < keys.length; i++) {
+			var key = keys[i];
+			var lower = key.toLowerCase();
+			var val = headers[key];
+			if (val === null || val === undefined) continue;
+			var strVal = String(val);
+			if (lower === 'cf-ray' && strVal.trim().length > 0) return true;
+			if (lower === 'server' && strVal.toLowerCase().indexOf('cloudflare') !== -1) return true;
+		}
+	} catch (_e) {
+		return false;
+	}
+	return false;
+}
+
+function isCloudflareTarget(item, variant) {
+	var variantHeaders = variant && variant.exchange && variant.exchange.response && variant.exchange.response.headers;
+	if (inspectorHasCloudflareHeaders(variantHeaders)) return true;
+	var itemHeaders = item && item.exchange && item.exchange.response && item.exchange.response.headers;
+	if (inspectorHasCloudflareHeaders(itemHeaders)) return true;
+	if (String((item && item.wafType) || '').toLowerCase().indexOf('cloudflare') !== -1) return true;
+	return false;
+}
+
 function inspectorIsSensitiveFieldName(name) {
 	var str = String(name == null ? '' : name);
 	return INSPECTOR_SENSITIVE_NAME_PATTERN.test(str) || INSPECTOR_SENSITIVE_CAMEL_PATTERN.test(str);
@@ -479,7 +667,10 @@ function buildCurlCommand(exchange, options) {
 	var req = exchange.request;
 	var method = String(req.method || 'GET').trim() || 'GET';
 	var isHead = method === 'HEAD';
-	var parts = isHead ? ['curl', '-I', '-g'] : ['curl', '-i', '-g'];
+	var forceHttp11 = !(options && options.forceHttp11 === false);
+	var parts = forceHttp11
+		? (isHead ? ['curl', '--http1.1', '-I', '-g'] : ['curl', '--http1.1', '-i', '-g'])
+		: (isHead ? ['curl', '-I', '-g'] : ['curl', '-i', '-g']);
 
 	if (options && options.followRedirect === true) {
 		parts.push('-L');
@@ -615,7 +806,8 @@ function getBypassHits(r) {
 		var uaHits = r.userAgentBypass.hits || [];
 		for (var i = 0; i < uaHits.length; i++) {
 			var uh = uaHits[i];
-			hits.push({
+			var uaCacheHit = uh.cacheHit || detectCacheHit(uh.exchange && uh.exchange.response && uh.exchange.response.headers);
+			var uaEntry = {
 				kind: 'ua',
 				label: 'UA bypass: ' + (uh.name || 'Bot'),
 				status: uh.status,
@@ -624,7 +816,9 @@ function getBypassHits(r) {
 				headerValue: uh.userAgent || '',
 				exchange: uh.exchange,
 				raw: uh,
-			});
+			};
+			if (uaCacheHit) uaEntry.cacheHit = uaCacheHit;
+			hits.push(uaEntry);
 		}
 	}
 	if (r.ipHeaderBypass && r.ipHeaderBypass.bypassed) {
@@ -633,7 +827,8 @@ function getBypassHits(r) {
 			var ih = ipHits[j];
 			var hName = ih.headerName != null ? ih.headerName : (ih.header != null ? ih.header : '');
 			var hVal = ih.headerValue != null ? ih.headerValue : (ih.value != null ? ih.value : '');
-			hits.push({
+			var ipCacheHit = ih.cacheHit || detectCacheHit(ih.exchange && ih.exchange.response && ih.exchange.response.headers);
+			var ipEntry = {
 				kind: 'ip',
 				label: 'IP bypass: ' + hName + ': ' + hVal,
 				status: ih.status,
@@ -642,14 +837,17 @@ function getBypassHits(r) {
 				headerValue: hVal,
 				exchange: ih.exchange,
 				raw: ih,
-			});
+			};
+			if (ipCacheHit) ipEntry.cacheHit = ipCacheHit;
+			hits.push(ipEntry);
 		}
 	}
 	if (r.hostPortBypass && r.hostPortBypass.bypassed) {
 		var hpHits = r.hostPortBypass.hits || [];
 		for (var k = 0; k < hpHits.length; k++) {
 			var hh = hpHits[k];
-			hits.push({
+			var hpCacheHit = hh.cacheHit || detectCacheHit(hh.exchange && hh.exchange.response && hh.exchange.response.headers);
+			var hpEntry = {
 				kind: 'host-port',
 				label: 'Host:port bypass: ' + (hh.host || ''),
 				status: hh.status,
@@ -658,7 +856,9 @@ function getBypassHits(r) {
 				headerValue: hh.host || '',
 				exchange: hh.exchange,
 				raw: hh,
-			});
+			};
+			if (hpCacheHit) hpEntry.cacheHit = hpCacheHit;
+			hits.push(hpEntry);
 		}
 	}
 	return hits;
@@ -682,33 +882,41 @@ function inspectorSelectPrimaryBypassHit(hits) {
 
 function getEffectiveDisplayStatus(r, falsePositiveMode) {
 	if (falsePositiveMode) {
-		return {
+		var fpCacheHit = r.cacheHit || detectCacheHit(r.exchange && r.exchange.response && r.exchange.response.headers);
+		var fpOut = {
 			status: r.status,
 			isRedirect: Boolean(r.is_redirect),
 			bypassed: false,
 			baselineStatus: r.status,
 			primaryHit: null,
 		};
+		if (fpCacheHit) fpOut.cacheHit = fpCacheHit;
+		return fpOut;
 	}
 	var hits = getBypassHits(r);
 	var primaryHit = inspectorSelectPrimaryBypassHit(hits);
 	if (!primaryHit) {
-		return {
+		var baseCacheHit = r.cacheHit || detectCacheHit(r.exchange && r.exchange.response && r.exchange.response.headers);
+		var baseOut = {
 			status: r.status,
 			isRedirect: Boolean(r.is_redirect),
 			bypassed: false,
 			baselineStatus: r.status,
 			primaryHit: null,
 		};
+		if (baseCacheHit) baseOut.cacheHit = baseCacheHit;
+		return baseOut;
 	}
 	var effNum = parseInt(String(primaryHit.status), 10);
-	return {
+	var effOut = {
 		status: primaryHit.status,
 		isRedirect: !isNaN(effNum) && effNum >= 300 && effNum < 400,
 		bypassed: true,
 		baselineStatus: r.status,
 		primaryHit: primaryHit,
 	};
+	if (primaryHit.cacheHit) effOut.cacheHit = primaryHit.cacheHit;
+	return effOut;
 }
 
 function shouldShowResultRow(rowMeta, filterState) {
@@ -848,7 +1056,7 @@ function buildInspectorVariants(item, options) {
 		for (var j = 0; j < orderedHits.length; j++) {
 			var h = orderedHits[j];
 			var hasExchange = Boolean(h.exchange && h.exchange.request);
-			variants.push({
+			var variant = {
 				id: 'bypass-' + j,
 				label: h.label,
 				isBypass: true,
@@ -856,13 +1064,16 @@ function buildInspectorVariants(item, options) {
 				verdict: h.verdict,
 				exchange: hasExchange ? h.exchange : buildFallbackExchange(item, { targetUrl: targetUrl, hit: h }),
 				captured: hasExchange,
-			});
+			};
+			if (h.cacheHit) variant.cacheHit = h.cacheHit;
+			variants.push(variant);
 		}
 	}
 
 	var hasBaseExchange = Boolean(item && item.exchange && item.exchange.request);
+	var baseCacheHit = (item && item.cacheHit) || detectCacheHit(item && item.exchange && item.exchange.response && item.exchange.response.headers);
 	var baseLabel = hits.length > 0 ? 'Initial blocked (' + item.status + ')' : 'Initial request (' + item.status + ')';
-	variants.push({
+	var baseVariant = {
 		id: 'baseline',
 		label: baseLabel,
 		isBypass: false,
@@ -870,7 +1081,9 @@ function buildInspectorVariants(item, options) {
 		verdict: item.verdict,
 		exchange: hasBaseExchange ? item.exchange : buildFallbackExchange(item, { targetUrl: targetUrl }),
 		captured: hasBaseExchange,
-	});
+	};
+	if (baseCacheHit) baseVariant.cacheHit = baseCacheHit;
+	variants.push(baseVariant);
 
 	return variants;
 }

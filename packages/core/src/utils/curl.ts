@@ -1,4 +1,4 @@
-import type { AuditResultItem, HttpExchangeSnapshot, HttpRequestSnapshot, HttpResponseSnapshot } from '../reports/types';
+import type { AuditResultItem, CacheHitInfo, HttpExchangeSnapshot, HttpRequestSnapshot, HttpResponseSnapshot } from '../reports/types';
 import {
 	redactHeaders,
 	redactUrl,
@@ -7,6 +7,7 @@ import {
 	extractSecretValues,
 	scrubSecretValues,
 } from './payload-utils';
+import { detectCacheHit } from './cache';
 
 export interface NormalizedBypassHit {
 	kind: 'ua' | 'ip' | 'host-port';
@@ -16,6 +17,7 @@ export interface NormalizedBypassHit {
 	headerName: string;
 	headerValue: string;
 	exchange?: HttpExchangeSnapshot;
+	cacheHit?: CacheHitInfo;
 	raw: any;
 }
 
@@ -25,6 +27,7 @@ export interface EffectiveDisplayStatus {
 	bypassed: boolean;
 	baselineStatus: number | string;
 	primaryHit: NormalizedBypassHit | null;
+	cacheHit?: CacheHitInfo;
 }
 
 export interface InspectorRowMeta {
@@ -50,6 +53,45 @@ export interface InspectorVariant {
 	verdict?: string;
 	exchange: { request: HttpRequestSnapshot; response: HttpResponseSnapshot | null };
 	captured: boolean;
+	cacheHit?: CacheHitInfo;
+}
+
+function hasCloudflareHeaders(headers?: Headers | Record<string, string> | null): boolean {
+	if (!headers || typeof headers !== 'object') return false;
+	try {
+		if (typeof (headers as Headers).get === 'function') {
+			const cfRay = (headers as Headers).get('cf-ray');
+			if (cfRay && cfRay.trim().length > 0) return true;
+			const server = (headers as Headers).get('server');
+			if (server && server.toLowerCase().includes('cloudflare')) return true;
+			return false;
+		}
+		for (const key of Object.keys(headers)) {
+			const lower = key.toLowerCase();
+			const val = (headers as Record<string, unknown>)[key];
+			if (val === null || val === undefined) continue;
+			const strVal = String(val);
+			if (lower === 'cf-ray' && strVal.trim().length > 0) return true;
+			if (lower === 'server' && strVal.toLowerCase().includes('cloudflare')) return true;
+		}
+	} catch {
+		return false;
+	}
+	return false;
+}
+
+/**
+ * Returns true when the scanned target appears to be fronted by Cloudflare
+ * based on response headers (`cf-ray`, `server: cloudflare`) or detected `wafType`.
+ */
+export function isCloudflareTarget(
+	item?: AuditResultItem | null,
+	variant?: InspectorVariant | { exchange?: { response?: HttpResponseSnapshot | null } } | null,
+): boolean {
+	if (hasCloudflareHeaders(variant?.exchange?.response?.headers)) return true;
+	if (hasCloudflareHeaders(item?.exchange?.response?.headers)) return true;
+	if (String(item?.wafType || '').toLowerCase().includes('cloudflare')) return true;
+	return false;
 }
 
 /**
@@ -140,12 +182,19 @@ function stripDefaultPortFromUrl(urlStr: string): string {
  */
 export function buildCurlCommand(
 	exchange: HttpExchangeSnapshot | { request: HttpRequestSnapshot },
-	options?: { followRedirect?: boolean },
+	options?: { followRedirect?: boolean; forceHttp11?: boolean },
 ): string {
 	const req = exchange.request;
 	const method = String(req.method || 'GET').trim() || 'GET';
 	const isHead = method === 'HEAD';
-	const parts: string[] = isHead ? ['curl', '-I', '-g'] : ['curl', '-i', '-g'];
+	const forceHttp11 = options?.forceHttp11 !== false;
+	const parts: string[] = forceHttp11
+		? isHead
+			? ['curl', '--http1.1', '-I', '-g']
+			: ['curl', '--http1.1', '-i', '-g']
+		: isHead
+			? ['curl', '-I', '-g']
+			: ['curl', '-i', '-g'];
 
 	if (options?.followRedirect === true) {
 		parts.push('-L');
@@ -282,6 +331,7 @@ export function getBypassHits(r: AuditResultItem): NormalizedBypassHit[] {
 
 	if (r.userAgentBypass && r.userAgentBypass.bypassed) {
 		for (const h of r.userAgentBypass.hits || []) {
+			const cacheHit = h.cacheHit || detectCacheHit(h.exchange?.response?.headers);
 			hits.push({
 				kind: 'ua',
 				label: 'UA bypass: ' + (h.name || 'Bot'),
@@ -290,6 +340,7 @@ export function getBypassHits(r: AuditResultItem): NormalizedBypassHit[] {
 				headerName: 'User-Agent',
 				headerValue: h.userAgent || '',
 				exchange: h.exchange,
+				...(cacheHit ? { cacheHit } : {}),
 				raw: h,
 			});
 		}
@@ -298,6 +349,7 @@ export function getBypassHits(r: AuditResultItem): NormalizedBypassHit[] {
 		for (const h of (r.ipHeaderBypass.hits || []) as any[]) {
 			const hName = h.headerName ?? h.header ?? '';
 			const hVal = h.headerValue ?? h.value ?? '';
+			const cacheHit = h.cacheHit || detectCacheHit(h.exchange?.response?.headers);
 			hits.push({
 				kind: 'ip',
 				label: 'IP bypass: ' + hName + ': ' + hVal,
@@ -306,12 +358,14 @@ export function getBypassHits(r: AuditResultItem): NormalizedBypassHit[] {
 				headerName: hName,
 				headerValue: hVal,
 				exchange: h.exchange,
+				...(cacheHit ? { cacheHit } : {}),
 				raw: h,
 			});
 		}
 	}
 	if (r.hostPortBypass && r.hostPortBypass.bypassed) {
 		for (const h of r.hostPortBypass.hits || []) {
+			const cacheHit = h.cacheHit || detectCacheHit(h.exchange?.response?.headers);
 			hits.push({
 				kind: 'host-port',
 				label: 'Host:port bypass: ' + (h.host || ''),
@@ -320,6 +374,7 @@ export function getBypassHits(r: AuditResultItem): NormalizedBypassHit[] {
 				headerName: 'Host',
 				headerValue: h.host || '',
 				exchange: h.exchange,
+				...(cacheHit ? { cacheHit } : {}),
 				raw: h,
 			});
 		}
@@ -349,23 +404,27 @@ function selectPrimaryBypassHit(hits: NormalizedBypassHit[]): NormalizedBypassHi
  */
 export function getEffectiveDisplayStatus(r: AuditResultItem, falsePositiveMode: boolean = false): EffectiveDisplayStatus {
 	if (falsePositiveMode) {
+		const cacheHit = r.cacheHit || detectCacheHit(r.exchange?.response?.headers);
 		return {
 			status: r.status,
 			isRedirect: Boolean(r.is_redirect),
 			bypassed: false,
 			baselineStatus: r.status,
 			primaryHit: null,
+			...(cacheHit ? { cacheHit } : {}),
 		};
 	}
 	const hits = getBypassHits(r);
 	const primaryHit = selectPrimaryBypassHit(hits);
 	if (!primaryHit) {
+		const cacheHit = r.cacheHit || detectCacheHit(r.exchange?.response?.headers);
 		return {
 			status: r.status,
 			isRedirect: Boolean(r.is_redirect),
 			bypassed: false,
 			baselineStatus: r.status,
 			primaryHit: null,
+			...(cacheHit ? { cacheHit } : {}),
 		};
 	}
 	const effNum = parseInt(String(primaryHit.status), 10);
@@ -375,6 +434,7 @@ export function getEffectiveDisplayStatus(r: AuditResultItem, falsePositiveMode:
 		bypassed: true,
 		baselineStatus: r.status,
 		primaryHit,
+		...(primaryHit.cacheHit ? { cacheHit: primaryHit.cacheHit } : {}),
 	};
 }
 
@@ -555,11 +615,13 @@ export function buildInspectorVariants(
 				verdict: h.verdict,
 				exchange: hasExchange ? h.exchange! : buildFallbackExchange(item, { targetUrl, hit: h }),
 				captured: hasExchange,
+				...(h.cacheHit ? { cacheHit: h.cacheHit } : {}),
 			});
 		}
 	}
 
 	const hasBaseExchange = Boolean(item?.exchange && item.exchange.request);
+	const baseCacheHit = item?.cacheHit || detectCacheHit(item?.exchange?.response?.headers);
 	const baseLabel = hits.length > 0 ? `Initial blocked (${item.status})` : `Initial request (${item.status})`;
 	variants.push({
 		id: 'baseline',
@@ -569,6 +631,7 @@ export function buildInspectorVariants(
 		verdict: item.verdict,
 		exchange: hasBaseExchange ? item.exchange! : buildFallbackExchange(item, { targetUrl }),
 		captured: hasBaseExchange,
+		...(baseCacheHit ? { cacheHit: baseCacheHit } : {}),
 	});
 
 	return variants;

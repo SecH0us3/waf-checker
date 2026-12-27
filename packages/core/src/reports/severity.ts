@@ -68,26 +68,39 @@ export interface FindingScore {
  * Score one result, or undefined when it is not a finding (blocked, challenged,
  * errored, or inconclusive against the baseline).
  *
- * - allow-list bypass (User-Agent / IP header): 9.5, critical — every blocked
- *   request can be replayed past the WAF.
- * - open redirect served to the client: 6.0, medium.
- * - exposed (2xx with content): category score + 0.5.
- * - not blocked, origin served nothing (404, 5xx, empty): category score - 2.
+ * - allow-list bypass (User-Agent / IP header / Host:port): 9.5, critical — every blocked
+ *   request can be replayed past the WAF (lowered to 5.5, medium when every bypass hit
+ *   was served from a CDN cache).
+ * - open redirect served to the client: 6.0, medium (unchanged on cache hits).
+ * - exposed (2xx with content): category score + 0.5 (lowered by 3.0, floor 1.0 on cache hits).
+ * - not blocked, origin served nothing (404, 5xx, empty): category score - 2
+ *   (lowered by 3.0, floor 1.0 on cache hits).
  */
 export function scoreFinding(r: AuditResultItem): FindingScore | undefined {
 	const make = (score: number, kind: FindingKind): FindingScore => ({ score, kind, severity: severityForScore(score) });
-	if (r.userAgentBypass?.bypassed || r.ipHeaderBypass?.bypassed || r.hostPortBypass?.bypassed) return make(9.5, 'allow-list bypass');
+	if (r.userAgentBypass?.bypassed || r.ipHeaderBypass?.bypassed || r.hostPortBypass?.bypassed) {
+		const bypassHits = [
+			...(r.userAgentBypass?.bypassed ? r.userAgentBypass.hits ?? [] : []),
+			...(r.ipHeaderBypass?.bypassed ? r.ipHeaderBypass.hits ?? [] : []),
+			...(r.hostPortBypass?.bypassed ? r.hostPortBypass.hits ?? [] : []),
+		];
+		if (bypassHits.length > 0 && bypassHits.every((h) => h.cacheHit?.hit === true)) {
+			return make(5.5, 'allow-list bypass');
+		}
+		return make(9.5, 'allow-list bypass');
+	}
 	if (r.openRedirect) return make(6.0, 'open redirect');
 	if (r.error || r.blocked === true || isBaselineInconclusive(r)) return undefined;
 
+	const adjustForCache = (rawScore: number): number => (r.cacheHit?.hit === true ? Math.max(1.0, rawScore - 3.0) : rawScore);
 	const base = categorySeverityScore(r.category);
-	if (r.verdict === 'exposed') return make(base + 0.5, 'exposed');
-	if (r.verdict === 'passed') return make(Math.max(0, base - 2), 'not blocked');
+	if (r.verdict === 'exposed') return make(adjustForCache(base + 0.5), 'exposed');
+	if (r.verdict === 'passed') return make(adjustForCache(Math.max(0, base - 2)), 'not blocked');
 	// Older results without a verdict: fall back to the status.
 	const s = typeof r.status === 'number' ? r.status : parseInt(String(r.status), 10);
-	if (s === 200) return make(base + 0.5, 'exposed');
+	if (s === 200) return make(adjustForCache(base + 0.5), 'exposed');
 	if (s === 403 || r.status === 'BLOCKED' || Number.isNaN(s)) return undefined;
-	return make(Math.max(0, base - 2), 'not blocked');
+	return make(adjustForCache(Math.max(0, base - 2)), 'not blocked');
 }
 
 /** Add `severity` and `severityScore` to every finding in place; returns the same array. */

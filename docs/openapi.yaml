@@ -481,6 +481,28 @@ components:
           $ref: '#/components/schemas/HostPortBypassInfo'
         exchange:
           $ref: '#/components/schemas/HttpExchangeSnapshot'
+        cacheHit:
+          $ref: '#/components/schemas/CacheHitInfo'
+
+    CacheHitInfo:
+      type: object
+      required:
+        - hit
+        - indicator
+      properties:
+        hit:
+          type: boolean
+          enum: [true]
+          example: true
+        indicator:
+          type: string
+          description: Primary cache indicator header, e.g. "cf-cache-status: HIT" or "x-cache: Hit from cloudfront"
+          example: 'cf-cache-status: HIT'
+        ageSeconds:
+          type: integer
+          minimum: 1
+          description: Parsed Age header value in seconds, when > 0
+          example: 56664
 
     HttpRequestSnapshot:
       type: object
@@ -575,6 +597,8 @@ components:
           enum: [passed, exposed]
         exchange:
           $ref: '#/components/schemas/HttpExchangeSnapshot'
+        cacheHit:
+          $ref: '#/components/schemas/CacheHitInfo'
 
     UserAgentBypassInfo:
       type: object
@@ -601,6 +625,8 @@ components:
           enum: [passed, exposed]
         exchange:
           $ref: '#/components/schemas/HttpExchangeSnapshot'
+        cacheHit:
+          $ref: '#/components/schemas/CacheHitInfo'
 
     IpHeaderBypassInfo:
       type: object
@@ -625,6 +651,8 @@ components:
           enum: [passed, exposed]
         exchange:
           $ref: '#/components/schemas/HttpExchangeSnapshot'
+        cacheHit:
+          $ref: '#/components/schemas/CacheHitInfo'
 
     HostPortBypassInfo:
       type: object

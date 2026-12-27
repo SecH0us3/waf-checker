@@ -7,6 +7,7 @@ import * as fc from 'fast-check';
 import {
 	shellQuote,
 	buildCurlCommand,
+	isCloudflareTarget,
 	formatRawHttpRequest,
 	formatRawHttpResponse,
 } from '../src/utils/curl';
@@ -68,7 +69,7 @@ describe('shellQuote', () => {
 });
 
 describe('buildCurlCommand', () => {
-	it('builds GET command with -g and without -X GET', () => {
+	it('builds GET command with --http1.1 and -g by default and without -X GET', () => {
 		const cmd = buildCurlCommand({
 			request: {
 				method: 'GET',
@@ -76,7 +77,28 @@ describe('buildCurlCommand', () => {
 				headers: {},
 			},
 		});
-		expect(cmd).toBe("curl -i -g 'https://example.com/api?test=1'");
+		expect(cmd).toBe("curl --http1.1 -i -g 'https://example.com/api?test=1'");
+	});
+
+	it('omits --http1.1 when forceHttp11 is false', () => {
+		expect(
+			buildCurlCommand(
+				{ request: { method: 'GET', url: 'https://example.com/api?test=1', headers: {} } },
+				{ forceHttp11: false },
+			),
+		).toBe("curl -i -g 'https://example.com/api?test=1'");
+		expect(
+			buildCurlCommand(
+				{ request: { method: 'HEAD', url: 'https://example.com/health', headers: {} } },
+				{ forceHttp11: false },
+			),
+		).toBe("curl -I -g 'https://example.com/health'");
+		expect(
+			buildCurlCommand(
+				{ request: { method: 'HEAD', url: 'https://example.com/health', headers: {} } },
+				{ followRedirect: true, forceHttp11: false },
+			),
+		).toBe("curl -I -g -L 'https://example.com/health'");
 	});
 
 	it('disables curl globbing with -g for URLs containing [] or {}', () => {
@@ -87,7 +109,7 @@ describe('buildCurlCommand', () => {
 				headers: {},
 			},
 		});
-		expect(cmd).toBe("curl -i -g 'https://example.com/api?filter[name]=x&range=a[1-3]&set={a,b}'");
+		expect(cmd).toBe("curl --http1.1 -i -g 'https://example.com/api?filter[name]=x&range=a[1-3]&set={a,b}'");
 	});
 
 	it('uses -I instead of -i -X HEAD for HEAD requests', () => {
@@ -98,14 +120,14 @@ describe('buildCurlCommand', () => {
 				headers: {},
 			},
 		});
-		expect(cmd).toBe("curl -I -g 'https://example.com/health'");
+		expect(cmd).toBe("curl --http1.1 -I -g 'https://example.com/health'");
 		expect(cmd).not.toContain('-X HEAD');
 
 		const followCmd = buildCurlCommand(
 			{ request: { method: 'HEAD', url: 'https://example.com/health', headers: {} } },
 			{ followRedirect: true },
 		);
-		expect(followCmd).toBe("curl -I -g -L 'https://example.com/health'");
+		expect(followCmd).toBe("curl --http1.1 -I -g -L 'https://example.com/health'");
 	});
 
 	it('builds POST JSON and form-urlencoded commands with --data-raw', () => {
@@ -118,7 +140,7 @@ describe('buildCurlCommand', () => {
 			},
 		});
 		expect(jsonCmd).toBe(
-			`curl -i -g -X POST -H 'Content-Type: application/json' -H 'X-Test: 1' --data-raw '{"test":"union select"}' 'https://example.com/api'`,
+			`curl --http1.1 -i -g -X POST -H 'Content-Type: application/json' -H 'X-Test: 1' --data-raw '{"test":"union select"}' 'https://example.com/api'`,
 		);
 
 		const formCmd = buildCurlCommand({
@@ -130,7 +152,7 @@ describe('buildCurlCommand', () => {
 			},
 		});
 		expect(formCmd).toBe(
-			`curl -i -g -X PUT -H 'Content-Type: application/x-www-form-urlencoded' --data-raw 'test=abc' 'https://example.com/items'`,
+			`curl --http1.1 -i -g -X PUT -H 'Content-Type: application/x-www-form-urlencoded' --data-raw 'test=abc' 'https://example.com/items'`,
 		);
 	});
 
@@ -145,7 +167,7 @@ describe('buildCurlCommand', () => {
 			},
 			{ followRedirect: true },
 		);
-		expect(uaCmd).toContain('curl -i -g -L -X DELETE');
+		expect(uaCmd).toContain('curl --http1.1 -i -g -L -X DELETE');
 		expect(uaCmd).toContain(`-H 'User-Agent: Googlebot/2.1 (+http://www.google.com/bot.html)'`);
 
 		const ipCmd = buildCurlCommand({
@@ -164,7 +186,7 @@ describe('buildCurlCommand', () => {
 				headers: { Host: 'example.com:443' },
 			},
 		});
-		expect(hostCmd).toBe(`curl -i -g -H 'Host: example.com:443' 'https://example.com/api'`);
+		expect(hostCmd).toBe(`curl --http1.1 -i -g -H 'Host: example.com:443' 'https://example.com/api'`);
 
 		const httpHostCmd = buildCurlCommand({
 			request: {
@@ -173,7 +195,7 @@ describe('buildCurlCommand', () => {
 				headers: { Host: 'example.com:80' },
 			},
 		});
-		expect(httpHostCmd).toBe(`curl -i -g --path-as-is -H 'Host: example.com:80' 'http://example.com/api/..%2fetc/passwd'`);
+		expect(httpHostCmd).toBe(`curl --http1.1 -i -g --path-as-is -H 'Host: example.com:80' 'http://example.com/api/..%2fetc/passwd'`);
 	});
 
 	it('adds --resolve for IPv4 and IPv6 originIpOverride', () => {
@@ -303,5 +325,16 @@ describe('formatRawHttpRequest / formatRawHttpResponse', () => {
 			'HTTP/1.1 ERR (timeout)\n\n(no response body — timeout)',
 		);
 		expect(formatRawHttpResponse({ status: 204, headers: {}, body: '' })).toBe('HTTP/1.1 204\n\n(empty body)');
+	});
+});
+
+describe('isCloudflareTarget', () => {
+	it('detects Cloudflare from variant headers, item headers, or wafType', () => {
+		const baseItem: any = { category: 'SQL Injection', method: 'GET', payload: 'p', status: 403, responseTime: 10 };
+		expect(isCloudflareTarget(baseItem, { exchange: { response: { status: 200, headers: { 'CF-Ray': 'abc-FRA' }, body: '' } } })).toBe(true);
+		expect(isCloudflareTarget({ ...baseItem, exchange: { request: { method: 'GET', url: 'https://a.test', headers: {} }, response: { status: 403, headers: { Server: 'cloudflare' }, body: '' } } })).toBe(true);
+		expect(isCloudflareTarget({ ...baseItem, wafType: 'Cloudflare WAF' })).toBe(true);
+		expect(isCloudflareTarget({ ...baseItem, wafType: 'AWS WAF', exchange: { request: { method: 'GET', url: 'https://a.test', headers: {} }, response: { status: 403, headers: { Server: 'nginx' }, body: '' } } })).toBe(false);
+		expect(isCloudflareTarget(null, null)).toBe(false);
 	});
 });
