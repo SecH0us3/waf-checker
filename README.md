@@ -26,6 +26,7 @@ All packages are thoroughly tested with automated unit, integration, property-ba
 - Sends requests with attack payloads (in parameters, headers, or as file paths).
 - Color-coded terminal and web results: 🟢 403/BLOCKED = blocked, 🔴 2xx/5xx = potential bypass, 🟠 3xx = redirect.
 - Results displayed in a filterable table with details for each payload.
+- Subtle inline **`?`** help buttons next to every attack category and scan setting in the Web UI open a modal explaining what each check sends, how it behaves, concrete payload examples, and runtime caveats.
 
 ### 🔎 Effective Bypass Status & Request/`curl` Inspector (Web UI)
 - **Effective bypass status in the table:** When a **User-Agent**, **IP header**, or **Host:port** bypass succeeds against an initially blocked request, the Web UI results table, summary bars, status filters, sorting, and category highlights show the **effective bypass status** (for example, red **`200`** with **`was 403`** underneath) instead of a green `403`, and remove `payload-green` from the payload.

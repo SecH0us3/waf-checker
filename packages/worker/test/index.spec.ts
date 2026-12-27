@@ -907,4 +907,212 @@ describe('WAF Checker API', () => {
 		expect(withData[0].exchange.request.method).toBe('GET');
 		expect(withData[0].exchange.response).toBeDefined();
 	});
+
+	it('serves help-docs.js and wires it with #helpDetailModal in index.html', async () => {
+		const [helpRes, indexRes] = await Promise.all([
+			SELF.fetch('https://example.com/help-docs.js'),
+			SELF.fetch('https://example.com/'),
+		]);
+		expect(helpRes.status).toBe(200);
+		expect(indexRes.status).toBe(200);
+		const helpCode = await helpRes.text();
+		const html = await indexRes.text();
+
+		expect(helpCode).toContain('SETTING_HELP_DOCS');
+		expect(helpCode).toContain('CATEGORY_HELP_DOCS');
+		expect(helpCode).toContain('getHelpDoc');
+
+		const helpScriptIdx = html.indexOf('<script src="help-docs.js"></script>');
+		const mainScriptIdx = html.indexOf('<script src="main.js"></script>');
+		expect(helpScriptIdx).toBeGreaterThan(-1);
+		expect(mainScriptIdx).toBeGreaterThan(helpScriptIdx);
+
+		for (const id of [
+			'helpDetailModal',
+			'helpDetailTitle',
+			'helpDetailBadge',
+			'helpDetailSummary',
+			'helpDetailHow',
+			'helpDetailExamplesWrap',
+			'helpDetailExamples',
+			'helpDetailNoteWrap',
+			'helpDetailNote',
+		]) {
+			expect(html).toContain(`id="${id}"`);
+		}
+	});
+
+	it('attaches contextual help buttons idempotently and opens #helpDetailModal safely via textContent', async () => {
+		const [helpRes, inspRes, mainRes] = await Promise.all([
+			SELF.fetch('https://example.com/help-docs.js'),
+			SELF.fetch('https://example.com/inspector.js'),
+			SELF.fetch('https://example.com/main.js'),
+		]);
+		const helpCode = await helpRes.text();
+		const inspCode = await inspRes.text();
+		const mainCode = await mainRes.text();
+
+		let innerHtmlWrites = 0;
+		const makeEl = (tagOrId = '') => {
+			const el: any = {
+				tagName: String(tagOrId).toUpperCase(),
+				id: tagOrId,
+				className: '',
+				type: '',
+				value: '',
+				checked: false,
+				style: {} as Record<string, string>,
+				attributes: {} as Record<string, string>,
+				children: [] as any[],
+				parentElement: null as any,
+				_text: '',
+				get textContent() { return this._text; },
+				set textContent(v: string) { this._text = String(v); },
+				get innerHTML() { return ''; },
+				set innerHTML(_v: string) { innerHtmlWrites++; },
+				get firstChild() { return this.children[0] || null; },
+				appendChild(child: any) {
+					child.parentElement = this;
+					this.children.push(child);
+					return child;
+				},
+				removeChild(child: any) {
+					this.children = this.children.filter((c: any) => c !== child);
+					return child;
+				},
+				setAttribute(k: string, v: string) { this.attributes[k] = String(v); },
+				getAttribute(k: string) { return this.attributes[k]; },
+				querySelector(selector: string) {
+					if (selector === '.help-tip-btn') {
+						return this.children.find((c: any) => c.className === 'help-tip-btn') || null;
+					}
+					return null;
+				},
+				closest(selector: string) {
+					if (selector === '.form-check') {
+						let cur: any = this;
+						while (cur) {
+							if (cur.className === 'form-check') return cur;
+							cur = cur.parentElement;
+						}
+						return null;
+					}
+					if (selector === 'button.help-tip-btn') {
+						return this.tagName === 'BUTTON' && this.className === 'help-tip-btn' ? this : null;
+					}
+					return null;
+				},
+			};
+			return el;
+		};
+
+		const settingRow = makeEl('div');
+		settingRow.className = 'form-check';
+		const settingCheckbox = makeEl('followRedirect');
+		settingCheckbox.type = 'checkbox';
+		const settingLabel = makeEl('label');
+		settingRow.appendChild(settingCheckbox);
+		settingRow.appendChild(settingLabel);
+
+		const catRow = makeEl('div');
+		catRow.className = 'form-check';
+		const catCheckbox = makeEl('cat_1');
+		catCheckbox.type = 'checkbox';
+		catCheckbox.value = 'XSS';
+		const catLabel = makeEl('label');
+		catRow.appendChild(catCheckbox);
+		catRow.appendChild(catLabel);
+
+		const redirectCatRow = makeEl('div');
+		redirectCatRow.className = 'form-check';
+		const redirectCatCheckbox = makeEl('cat_7');
+		redirectCatCheckbox.type = 'checkbox';
+		redirectCatCheckbox.value = 'Open Redirect';
+		const redirectCatLabel = makeEl('label');
+		redirectCatRow.appendChild(redirectCatCheckbox);
+		redirectCatRow.appendChild(redirectCatLabel);
+
+		const modalIds = [
+			'helpDetailModal',
+			'helpDetailTitle',
+			'helpDetailBadge',
+			'helpDetailSummary',
+			'helpDetailHow',
+			'helpDetailExamplesWrap',
+			'helpDetailExamples',
+			'helpDetailNoteWrap',
+			'helpDetailNote',
+		];
+		const elMap = new Map<string, any>(modalIds.map((id) => [id, makeEl(id)]));
+		elMap.set('followRedirect', settingCheckbox);
+
+		let modalShownCount = 0;
+		const bootstrapMock = {
+			Modal: {
+				getOrCreateInstance: () => ({ show: () => { modalShownCount++; } }),
+			},
+		};
+		const docMock = {
+			getElementById: (id: string) => elMap.get(id) || null,
+			querySelectorAll: (sel: string) => (sel === '#categoryCheckboxes input[type=checkbox]' ? [catCheckbox, redirectCatCheckbox] : []),
+			addEventListener: () => {},
+			createElement: (tag: string) => makeEl(tag),
+			readyState: 'loading',
+		};
+
+		const fn = new Function(
+			'window',
+			'document',
+			'bootstrap',
+			'setTimeout',
+			helpCode + '\n' + inspCode + '\n' + mainCode + '\nreturn { attachHelpButtons, openHelpModal, handleHelpTipClick };',
+		);
+		const { attachHelpButtons, openHelpModal, handleHelpTipClick } = fn({}, docMock, bootstrapMock, (f: Function) => f());
+
+		// Calling attachHelpButtons twice must be idempotent and place buttons as siblings of <label>
+		attachHelpButtons();
+		attachHelpButtons();
+		for (const row of [settingRow, catRow, redirectCatRow]) {
+			const tipButtons = row.children.filter((c: any) => c.className === 'help-tip-btn');
+			expect(tipButtons).toHaveLength(1);
+			expect(tipButtons[0].getAttribute('type')).toBe('button');
+			expect(tipButtons[0].textContent).toBe('?');
+			expect(tipButtons[0].getAttribute('aria-label')).toContain('Details about ');
+		}
+		expect(catLabel.children).toHaveLength(0);
+
+		const xssTipBtn = catRow.querySelector('.help-tip-btn');
+		let prevented = false;
+		let stopped = false;
+		const handled = handleHelpTipClick({
+			target: xssTipBtn,
+			preventDefault: () => { prevented = true; },
+			stopPropagation: () => { stopped = true; },
+		});
+		expect(handled).toBe(true);
+		expect(prevented).toBe(true);
+		expect(stopped).toBe(true);
+		expect(catCheckbox.checked).toBe(false);
+		expect(modalShownCount).toBe(1);
+		expect(innerHtmlWrites).toBe(0);
+		expect(elMap.get('helpDetailTitle').textContent).toBe('XSS');
+		expect(elMap.get('helpDetailBadge').textContent).toBe('Attack Category \u00B7 Query / Body');
+		expect(elMap.get('helpDetailExamplesWrap').style.display).toBe('');
+		expect(elMap.get('helpDetailExamples').children.some((c: any) => c.textContent.includes("<script>alert('xss')</script>"))).toBe(true);
+		expect(elMap.get('helpDetailNoteWrap').style.display).toBe('');
+
+		// Open Redirect includes path payloads in badge
+		expect(openHelpModal('category', 'Open Redirect')).toBe(true);
+		expect(elMap.get('helpDetailBadge').textContent).toBe('Attack Category \u00B7 Query / Body + Path');
+		expect(elMap.get('helpDetailExamples').children.length).toBeGreaterThanOrEqual(1);
+
+		// Setting lookup renders section badge
+		expect(openHelpModal('setting', 'followRedirect')).toBe(true);
+		expect(elMap.get('helpDetailTitle').textContent).toBe('Follow 3xx redirects');
+		expect(elMap.get('helpDetailBadge').textContent).toBe('Testing Options');
+		expect(innerHtmlWrites).toBe(0);
+
+		// Unknown key returns false cleanly
+		expect(openHelpModal('category', '__proto__')).toBe(false);
+	});
 });
