@@ -15,6 +15,14 @@ import {
 	buildInspectorVariants,
 } from '../src/utils/curl';
 import { AuditResultItem } from '../src/reports/types';
+import {
+	isSensitiveFieldName,
+	redactHeaders,
+	redactJsonBody,
+	redactUrl,
+	MAX_JSON_REDACT_DEPTH,
+	DEEPLY_NESTED_JSON_REDACTED,
+} from '../src/utils/payload-utils';
 
 /**
  * The Web UI's inspector.js mirrors packages/core/src/utils/curl.ts as plain
@@ -311,5 +319,82 @@ describe('Web UI inspector.js parity with core', () => {
 		expect(ipFallback.request.url).not.toContain('demo-p');
 		expect(ipFallback.request.url).not.toContain('demo-s');
 		expect(ipFallback.request.url).toContain('%5BREDACTED%5D');
+	});
+
+	it('matches iterative deeply-nested JSON handling, word-boundary key/auth rules, and payload preservation', () => {
+		const nested5000 = '['.repeat(5000) + ']'.repeat(5000);
+		const nested100000 = '['.repeat(100000) + ']'.repeat(100000);
+		expect(ui.inspectorRedactJsonBody(nested5000)).toBe(redactJsonBody(nested5000));
+		expect(ui.inspectorRedactJsonBody(nested100000)).toBe(redactJsonBody(nested100000));
+		expect(ui.inspectorRedactJsonBody(nested5000)).toBe(DEEPLY_NESTED_JSON_REDACTED);
+
+		const atLimit = '['.repeat(MAX_JSON_REDACT_DEPTH) + ']'.repeat(MAX_JSON_REDACT_DEPTH);
+		const overLimit = '['.repeat(MAX_JSON_REDACT_DEPTH + 1) + ']'.repeat(MAX_JSON_REDACT_DEPTH + 1);
+		expect(ui.inspectorRedactJsonBody(atLimit)).toBe(redactJsonBody(atLimit));
+		expect(ui.inspectorRedactJsonBody(overLimit)).toBe(redactJsonBody(overLimit));
+
+		const fieldNames = [
+			'keyword',
+			'keywords',
+			'author',
+			'author_id',
+			'X-Author',
+			'X-Bypass',
+			'key',
+			'api_key',
+			'apikey',
+			'apiKey',
+			'x-api-key',
+			'x-auth-key',
+			'X-Goog-Api-Key',
+			'Private-Token',
+			'X-Vault-Token',
+			'X-Amz-Security-Token',
+			'CF-Access-Client-Secret',
+			'X-Session-Id',
+		];
+		for (const name of fieldNames) {
+			expect(ui.inspectorIsSensitiveFieldName(name)).toBe(isSensitiveFieldName(name));
+		}
+
+		const sampleHeaders = {
+			'X-Author': 'bob',
+			'X-Keyword': 'test',
+			'x-auth-key': 'demo-ak',
+			'X-Goog-Api-Key': 'demo-gk',
+			'X-Vault-Token': 'demo-vt',
+			'CF-Access-Client-Secret': 'demo-cf',
+			'X-Session-Id': 'demo-si',
+		};
+		expect(plain(ui.inspectorRedactHeaders(sampleHeaders))).toEqual(plain(redactHeaders(sampleHeaders)));
+
+		const payload = 'probe-token-value-1';
+		const urlCases = [
+			`https://example.com/search?keyword=${encodeURIComponent(payload)}&token=demo-tok`,
+			`https://example.com/search?key=${encodeURIComponent(payload)}&api_key=demo-key`,
+		];
+		for (const u of urlCases) {
+			expect(ui.inspectorRedactUrl(u, { preserveValue: payload })).toBe(redactUrl(u, { preserveValue: payload }));
+		}
+
+		const fallbackItem: AuditResultItem = {
+			category: 'SQL Injection',
+			method: 'GET',
+			payload,
+			status: 403,
+			responseTime: 10,
+		};
+		const targets = [
+			'https://example.com/search?keyword={PAYLOAD}&token=demo-tok',
+			'https://example.com/search?key={PAYLOAD}&api_key=demo-key',
+		];
+		for (const t of targets) {
+			const coreFb = buildFallbackExchange(fallbackItem, { targetUrl: t });
+			const uiFb = plain(ui.buildFallbackExchange(fallbackItem, { targetUrl: t }));
+			expect(uiFb).toEqual(plain(coreFb));
+			expect(ui.buildCurlCommand(uiFb)).toBe(buildCurlCommand(coreFb));
+			expect(coreFb.request.url).toContain(payload);
+			expect(coreFb.request.url).toContain('%5BREDACTED%5D');
+		}
 	});
 });

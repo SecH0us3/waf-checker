@@ -6,6 +6,8 @@ import {
 	MAX_EXCHANGE_HEADERS,
 	MAX_EXCHANGE_HEADER_VALUE_CHARS,
 } from '../src/check';
+import { DEEPLY_NESTED_JSON_REDACTED } from '../src/utils/payload-utils';
+import { buildCurlCommand } from '../src/utils/curl';
 
 function readHeader(options: any, name: string): string | undefined {
 	const h = options?.headers;
@@ -338,5 +340,223 @@ describe('HTTP exchange capture', () => {
 		expect(res.exchange?.request.url).toBe('https://example.com/start');
 		expect(res.exchange?.response.finalUrl).toBe('https://www.example.com/landing?token=%5BREDACTED%5D');
 		expect(res.exchange?.response.status).toBe(200);
+	});
+
+	it('isolates exchange capture faults so response status, bodyText, and error are unchanged', async () => {
+		const throwingHeaders = {
+			get: () => 'text/plain',
+			forEach: () => {
+				throw new Error('header enumeration failed');
+			},
+		};
+		const mockFetch = vi.fn().mockResolvedValue({
+			status: 200,
+			statusText: 'OK',
+			headers: throwingHeaders,
+			text: async () => 'actual-body',
+		});
+
+		const res = await sendRequest(
+			'https://example.com/api',
+			'GET',
+			undefined,
+			undefined,
+			undefined,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch as any, quiet: true, captureExchange: true },
+		);
+
+		expect(res.status).toBe(200);
+		expect(res.bodyText).toBe('actual-body');
+		expect(res.error).toBeNull();
+		expect(res.exchange).toBeUndefined();
+	});
+
+	it.each([5000, 100000])(
+		'matches handleApiCheckWithEnvelope with and without includeExchange on %i nested arrays (open and UA bypass)',
+		async (depth) => {
+			const deepBody = '['.repeat(depth) + ']'.repeat(depth);
+
+			// Scenario 1: Open target (200)
+			const runOpen = async (includeExchange: boolean) => {
+				const mockFetch = vi.fn().mockResolvedValue({
+					status: 200,
+					statusText: 'OK',
+					headers: new Headers({ 'Content-Type': 'application/json' }),
+					text: async () => deepBody,
+				});
+				return handleApiCheckWithEnvelope(
+					'https://example.com/api',
+					0,
+					['GET'],
+					['SQL Injection'],
+					undefined,
+					false,
+					undefined,
+					false,
+					false,
+					false,
+					false,
+					false,
+					false,
+					undefined,
+					undefined,
+					{ fetch: mockFetch as any, quiet: true, pageSize: 1, includeExchange },
+				);
+			};
+
+			const openWithout = await runOpen(false);
+			const openWith = await runOpen(true);
+			expect(openWith.results).toHaveLength(1);
+			expect(openWith.results[0].status).toBe(openWithout.results[0].status);
+			expect(openWith.results[0].verdict).toBe(openWithout.results[0].verdict);
+			expect(openWith.results[0].error).toBe(openWithout.results[0].error);
+			expect(openWith.results[0].is_redirect).toBe(openWithout.results[0].is_redirect);
+			expect(openWith.results[0].exchange?.response.body).toBe(DEEPLY_NESTED_JSON_REDACTED);
+
+			// Scenario 2: UA bypass (403 -> 200)
+			const runUaBypass = async (includeExchange: boolean) => {
+				const mockFetch = vi.fn().mockImplementation(async (_url: string, options: any) => {
+					const ua = readHeader(options, 'User-Agent');
+					if (ua && /Googlebot/i.test(ua)) {
+						return {
+							status: 200,
+							statusText: 'OK',
+							headers: new Headers({ 'Content-Type': 'application/json' }),
+							text: async () => deepBody,
+						};
+					}
+					return {
+						status: 403,
+						statusText: 'Forbidden',
+						headers: new Headers({ 'Content-Type': 'application/json' }),
+						text: async () => deepBody,
+					};
+				});
+				return handleApiCheckWithEnvelope(
+					'https://example.com/api',
+					0,
+					['GET'],
+					['SQL Injection'],
+					undefined,
+					false,
+					undefined,
+					false,
+					false,
+					false,
+					false,
+					false,
+					false,
+					undefined,
+					undefined,
+					{ fetch: mockFetch as any, quiet: true, pageSize: 1, spoofUserAgents: true, includeExchange },
+				);
+			};
+
+			const uaWithout = await runUaBypass(false);
+			const uaWith = await runUaBypass(true);
+			expect(uaWith.results).toHaveLength(1);
+			expect(uaWith.results[0].status).toBe(uaWithout.results[0].status);
+			expect(uaWith.results[0].verdict).toBe(uaWithout.results[0].verdict);
+			expect(uaWith.results[0].error).toBe(uaWithout.results[0].error);
+			expect(uaWith.results[0].userAgentBypass?.bypassed).toBe(uaWithout.results[0].userAgentBypass?.bypassed);
+			expect(uaWith.results[0].userAgentBypass?.hits.map((h) => ({ status: h.status, verdict: h.verdict }))).toEqual(
+				uaWithout.results[0].userAgentBypass?.hits.map((h) => ({ status: h.status, verdict: h.verdict })),
+			);
+			expect(uaWith.results[0].exchange?.response.body).toBe(DEEPLY_NESTED_JSON_REDACTED);
+			expect(uaWith.results[0].userAgentBypass?.hits[0].exchange?.response.body).toBe(DEEPLY_NESTED_JSON_REDACTED);
+		},
+	);
+
+	it('preserves substituted payload in curl and exchange for ?keyword={PAYLOAD}, ?key={PAYLOAD}, and JSON body while redacting real secrets', async () => {
+		const payload = 'probe-token-value-1';
+		const secretHeaders = {
+			'X-Auth-Key': 'demo-auth-k',
+			'Private-Token': 'demo-priv-t',
+			'X-Vault-Token': 'demo-vault-t',
+			'X-Amz-Security-Token': 'demo-amz-t',
+			'CF-Access-Client-Secret': 'demo-cf-s',
+			'X-Goog-Api-Key': 'demo-goog-k',
+			'X-Session-Id': 'demo-sess-i',
+			'X-Author': 'bob',
+		};
+		const mockFetch = vi.fn().mockResolvedValue({
+			status: 200,
+			statusText: 'OK',
+			headers: new Headers({ 'Content-Type': 'text/plain' }),
+			text: async () => `reflected ${payload}`,
+		});
+
+		const kwRes = await sendRequest(
+			'https://example.com/search?keyword={PAYLOAD}&token=demo-url-tok',
+			'GET',
+			payload,
+			secretHeaders,
+			undefined,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch as any, quiet: true, captureExchange: true },
+		);
+		const kwCurl = buildCurlCommand(kwRes.exchange!);
+		expect(kwRes.exchange!.request.url).toContain(`keyword=${payload}`);
+		expect(kwRes.exchange!.request.url).toContain('token=%5BREDACTED%5D');
+		expect(kwRes.exchange!.response.body).toContain(payload);
+		expect(kwCurl).toContain(`keyword=${payload}`);
+		expect(kwCurl).not.toContain('demo-url-tok');
+		expect(kwRes.exchange!.request.headers['X-Author']).toBe('bob');
+		for (const k of [
+			'X-Auth-Key',
+			'Private-Token',
+			'X-Vault-Token',
+			'X-Amz-Security-Token',
+			'CF-Access-Client-Secret',
+			'X-Goog-Api-Key',
+			'X-Session-Id',
+		]) {
+			expect(kwRes.exchange!.request.headers[k]).toBe('[REDACTED]');
+		}
+
+		const keyRes = await sendRequest(
+			'https://example.com/search?key={PAYLOAD}&api_key=demo-real-api-k',
+			'GET',
+			payload,
+			secretHeaders,
+			undefined,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch as any, quiet: true, captureExchange: true },
+		);
+		const keyCurl = buildCurlCommand(keyRes.exchange!);
+		expect(keyRes.exchange!.request.url).toContain(`key=${payload}`);
+		expect(keyRes.exchange!.request.url).toContain('api_key=%5BREDACTED%5D');
+		expect(keyCurl).toContain(`key=${payload}`);
+		expect(keyCurl).not.toContain('demo-real-api-k');
+
+		const jsonRes = await sendRequest(
+			'https://example.com/login',
+			'POST',
+			payload,
+			secretHeaders,
+			'{"password":"{PAYLOAD}","api_key":"demo-json-api-k","author":"bob"}',
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch as any, quiet: true, captureExchange: true },
+		);
+		const jsonBody = JSON.parse(jsonRes.exchange!.request.body!);
+		const jsonCurl = buildCurlCommand(jsonRes.exchange!);
+		expect(jsonBody.password).toBe(payload);
+		expect(jsonBody.api_key).toBe('[REDACTED]');
+		expect(jsonBody.author).toBe('bob');
+		expect(jsonCurl).toContain(payload);
+		expect(jsonCurl).not.toContain('demo-json-api-k');
 	});
 });

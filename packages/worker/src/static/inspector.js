@@ -19,17 +19,56 @@ var INSPECTOR_SENSITIVE_HEADERS = new Set([
 	'x-csrf-token',
 ]);
 
+var INSPECTOR_MAX_JSON_REDACT_DEPTH = 64;
+var INSPECTOR_DEEPLY_NESTED_JSON_REDACTED = '[REDACTED: deeply nested JSON]';
+
 var INSPECTOR_SENSITIVE_NAME_PATTERN =
-	/(?:token|secret|key|auth|session|password|passwd|cookie|credential|csrf|xsrf|jwt|bearer|signature|(?:^|[-_])(?:pwd|pass|sid|sess)(?:$|[-_]))/i;
+	/(?:token|secret|session|password|passwd|cookie|credential|csrf|xsrf|jwt|bearer|signature|apikey|authorization|authenticate|(?:^|[-_])(?:key|auth|pwd|pass|sid|sess)(?:$|[-_]))/i;
+
+var INSPECTOR_SENSITIVE_CAMEL_PATTERN = /(?:[a-z0-9](?:Key|Auth)(?:$|[^a-z])|^auth[A-Z])/;
 
 var INSPECTOR_URL_BEARING_HEADERS = new Set(['location', 'content-location', 'referer', 'referrer', 'refresh', 'link']);
 var INSPECTOR_SKIP_REDACT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 var INSPECTOR_SET_COOKIE_ATTR_NAMES = new Set(['path', 'domain', 'expires', 'max-age', 'samesite', 'secure', 'httponly', 'partitioned', 'priority']);
 var INSPECTOR_MIN_SECRET_SCRUB_LENGTH = 4;
 
+function inspectorIsSensitiveFieldName(name) {
+	var str = String(name == null ? '' : name);
+	return INSPECTOR_SENSITIVE_NAME_PATTERN.test(str) || INSPECTOR_SENSITIVE_CAMEL_PATTERN.test(str);
+}
+
 function inspectorIsSensitiveHeaderName(name) {
-	var lower = String(name == null ? '' : name).toLowerCase();
-	return INSPECTOR_SENSITIVE_HEADERS.has(lower) || INSPECTOR_SENSITIVE_NAME_PATTERN.test(lower);
+	var str = String(name == null ? '' : name);
+	var lower = str.toLowerCase();
+	return INSPECTOR_SENSITIVE_HEADERS.has(lower) || inspectorIsSensitiveFieldName(str);
+}
+
+function inspectorExceedsJsonDepth(body, maxDepth) {
+	var depth = 0;
+	var inString = false;
+	var escaped = false;
+	for (var i = 0; i < body.length; i++) {
+		var ch = body[i];
+		if (inString) {
+			if (escaped) {
+				escaped = false;
+			} else if (ch === '\\') {
+				escaped = true;
+			} else if (ch === '"') {
+				inString = false;
+			}
+			continue;
+		}
+		if (ch === '"') {
+			inString = true;
+		} else if (ch === '{' || ch === '[') {
+			depth++;
+			if (depth > maxDepth) return true;
+		} else if (ch === '}' || ch === ']') {
+			if (depth > 0) depth--;
+		}
+	}
+	return false;
 }
 
 function inspectorRedactUrlHeaderValue(headerName, value) {
@@ -88,8 +127,9 @@ function inspectorRedactHeaders(headers) {
 	return redacted;
 }
 
-function inspectorRedactUrl(urlStr) {
+function inspectorRedactUrl(urlStr, options) {
 	if (!urlStr) return urlStr;
+	var preserveValue = options && options.preserveValue ? options.preserveValue : undefined;
 	try {
 		var hasPayloadPlaceholder = urlStr.indexOf('{PAYLOAD}') !== -1;
 		var tempUrlStr = hasPayloadPlaceholder ? urlStr.replace(/\{PAYLOAD\}/g, 'TEMP_PAYLOAD') : urlStr;
@@ -113,35 +153,35 @@ function inspectorRedactUrl(urlStr) {
 		}
 
 		var params = new URLSearchParams(url.search);
-		var keysToRedact = [];
-		params.forEach(function (_value, key) {
-			if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) {
-				keysToRedact.push(key);
+		var nextParams = new URLSearchParams();
+		var queryChanged = false;
+		params.forEach(function (value, key) {
+			if (inspectorIsSensitiveFieldName(key) && !(preserveValue && value === preserveValue)) {
+				nextParams.append(key, '[REDACTED]');
+				queryChanged = true;
+			} else {
+				nextParams.append(key, value);
 			}
 		});
-		if (keysToRedact.length > 0) {
-			var uniqueKeys = new Set(keysToRedact);
-			uniqueKeys.forEach(function (k) {
-				params.set(k, '[REDACTED]');
-			});
-			url.search = params.toString();
+		if (queryChanged) {
+			url.search = nextParams.toString();
 			changed = true;
 		}
 
 		if (url.hash && url.hash.indexOf('=') !== -1) {
 			var hashParams = new URLSearchParams(url.hash.slice(1));
-			var hashKeysToRedact = [];
-			hashParams.forEach(function (_value, key) {
-				if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) {
-					hashKeysToRedact.push(key);
+			var nextHashParams = new URLSearchParams();
+			var hashChanged = false;
+			hashParams.forEach(function (value, key) {
+				if (inspectorIsSensitiveFieldName(key) && !(preserveValue && value === preserveValue)) {
+					nextHashParams.append(key, '[REDACTED]');
+					hashChanged = true;
+				} else {
+					nextHashParams.append(key, value);
 				}
 			});
-			if (hashKeysToRedact.length > 0) {
-				var uniqueHashKeys = new Set(hashKeysToRedact);
-				uniqueHashKeys.forEach(function (hk) {
-					hashParams.set(hk, '[REDACTED]');
-				});
-				url.hash = '#' + hashParams.toString();
+			if (hashChanged) {
+				url.hash = '#' + nextHashParams.toString();
 				changed = true;
 			}
 		}
@@ -168,67 +208,106 @@ function inspectorRedactUrl(urlStr) {
 	}
 }
 
-function inspectorRedactJsonBody(body) {
+function inspectorRedactJsonBody(body, options) {
 	if (!body) return body;
 	var trimmed = body.trimStart();
 	if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) {
 		return body;
 	}
+	if (inspectorExceedsJsonDepth(body, INSPECTOR_MAX_JSON_REDACT_DEPTH)) {
+		return INSPECTOR_DEEPLY_NESTED_JSON_REDACTED;
+	}
 	var parsed;
 	try {
 		parsed = JSON.parse(body);
-	} catch (_e) {
+	} catch (err) {
+		if (err instanceof RangeError) {
+			return INSPECTOR_DEEPLY_NESTED_JSON_REDACTED;
+		}
 		return body;
 	}
+	if (parsed === null || typeof parsed !== 'object') {
+		return body;
+	}
+	var preserveValue = options && options.preserveValue ? options.preserveValue : undefined;
 	var changed = false;
-	var visit = function (node) {
-		if (Array.isArray(node)) {
-			return node.map(visit);
+	var root = Array.isArray(parsed) ? new Array(parsed.length) : {};
+	var stack = [{ source: parsed, target: root, depth: 1 }];
+	while (stack.length > 0) {
+		var item = stack.pop();
+		if (item.depth > INSPECTOR_MAX_JSON_REDACT_DEPTH) {
+			return INSPECTOR_DEEPLY_NESTED_JSON_REDACTED;
 		}
-		if (node && typeof node === 'object') {
-			var out = {};
-			var entries = Object.entries(node);
-			for (var i = 0; i < entries.length; i++) {
-				var key = entries[i][0];
-				var val = entries[i][1];
-				if (INSPECTOR_SKIP_REDACT_KEYS.has(key)) continue;
-				if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) {
-					out[key] = '[REDACTED]';
-					changed = true;
+		if (Array.isArray(item.source)) {
+			for (var i = 0; i < item.source.length; i++) {
+				var arrVal = item.source[i];
+				if (arrVal && typeof arrVal === 'object') {
+					if (item.depth + 1 > INSPECTOR_MAX_JSON_REDACT_DEPTH) {
+						return INSPECTOR_DEEPLY_NESTED_JSON_REDACTED;
+					}
+					var arrChild = Array.isArray(arrVal) ? new Array(arrVal.length) : {};
+					item.target[i] = arrChild;
+					stack.push({ source: arrVal, target: arrChild, depth: item.depth + 1 });
 				} else {
-					out[key] = visit(val);
+					item.target[i] = arrVal;
 				}
 			}
-			return out;
+		} else {
+			var entries = Object.entries(item.source);
+			for (var j = 0; j < entries.length; j++) {
+				var key = entries[j][0];
+				var val = entries[j][1];
+				if (INSPECTOR_SKIP_REDACT_KEYS.has(key)) continue;
+				if (inspectorIsSensitiveFieldName(key)) {
+					if (preserveValue && typeof val === 'string' && val === preserveValue) {
+						item.target[key] = val;
+					} else {
+						item.target[key] = '[REDACTED]';
+						changed = true;
+					}
+				} else if (val && typeof val === 'object') {
+					if (item.depth + 1 > INSPECTOR_MAX_JSON_REDACT_DEPTH) {
+						return INSPECTOR_DEEPLY_NESTED_JSON_REDACTED;
+					}
+					var objChild = Array.isArray(val) ? new Array(val.length) : {};
+					item.target[key] = objChild;
+					stack.push({ source: val, target: objChild, depth: item.depth + 1 });
+				} else {
+					item.target[key] = val;
+				}
+			}
 		}
-		return node;
-	};
-	var redacted = visit(parsed);
-	return changed ? JSON.stringify(redacted) : body;
+	}
+	return changed ? JSON.stringify(root) : body;
 }
 
-function inspectorRedactFormBody(body) {
+function inspectorRedactFormBody(body, options) {
 	if (!body) return body;
+	var preserveValue = options && options.preserveValue ? options.preserveValue : undefined;
 	var params = new URLSearchParams(body);
-	var keysToRedact = [];
-	params.forEach(function (_value, key) {
-		if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) {
-			keysToRedact.push(key);
+	var nextParams = new URLSearchParams();
+	var changed = false;
+	params.forEach(function (value, key) {
+		if (inspectorIsSensitiveFieldName(key) && !(preserveValue && value === preserveValue)) {
+			nextParams.append(key, '[REDACTED]');
+			changed = true;
+		} else {
+			nextParams.append(key, value);
 		}
 	});
-	if (keysToRedact.length === 0) return body;
-	var uniqueKeys = new Set(keysToRedact);
-	uniqueKeys.forEach(function (k) {
-		params.set(k, '[REDACTED]');
-	});
-	return params.toString();
+	return changed ? nextParams.toString() : body;
 }
 
-function inspectorExtractSecretValues(headers, urlStr) {
+function inspectorExtractSecretValues(headers, urlStr, options) {
+	var preserveValue = options && options.preserveValue ? options.preserveValue : undefined;
+	var preserveTrimmed = preserveValue ? preserveValue.trim() : undefined;
 	var found = new Set();
 	var addCandidate = function (raw) {
 		if (!raw) return;
 		var trimmed = String(raw).trim();
+		if (preserveValue && (raw === preserveValue || trimmed === preserveTrimmed)) {
+			return;
+		}
 		if (trimmed.length >= INSPECTOR_MIN_SECRET_SCRUB_LENGTH && trimmed !== '[REDACTED]') {
 			found.add(trimmed);
 		}
@@ -285,12 +364,16 @@ function inspectorExtractSecretValues(headers, urlStr) {
 				} catch (_e1) {}
 			}
 			url.searchParams.forEach(function (value, key) {
-				if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) addCandidate(value);
+				if (inspectorIsSensitiveFieldName(key) && !(preserveValue && value === preserveValue)) {
+					addCandidate(value);
+				}
 			});
 			if (url.hash && url.hash.indexOf('=') !== -1) {
 				var hashParams = new URLSearchParams(url.hash.slice(1));
 				hashParams.forEach(function (value, key) {
-					if (INSPECTOR_SENSITIVE_NAME_PATTERN.test(key)) addCandidate(value);
+					if (inspectorIsSensitiveFieldName(key) && !(preserveValue && value === preserveValue)) {
+						addCandidate(value);
+					}
 				});
 			}
 		} catch (_e2) {}
@@ -723,14 +806,15 @@ function buildFallbackExchange(item, options) {
 		headers[hit.headerName] = hit.headerValue == null ? '' : hit.headerValue;
 	}
 
-	var secretValues = inspectorExtractSecretValues(headers, reqUrl);
+	var redactOptions = payload ? { preserveValue: payload } : undefined;
+	var secretValues = inspectorExtractSecretValues(headers, reqUrl, redactOptions);
 	var sanitizedBody = body;
 	if (sanitizedBody !== undefined && sanitizedBody !== '') {
-		sanitizedBody = inspectorRedactJsonBody(sanitizedBody);
+		sanitizedBody = inspectorRedactJsonBody(sanitizedBody, redactOptions);
 		var hKeys = Object.keys(headers);
 		for (var m = 0; m < hKeys.length; m++) {
 			if (hKeys[m].toLowerCase() === 'content-type' && String(headers[hKeys[m]]).toLowerCase().indexOf('application/x-www-form-urlencoded') !== -1) {
-				sanitizedBody = inspectorRedactFormBody(sanitizedBody);
+				sanitizedBody = inspectorRedactFormBody(sanitizedBody, redactOptions);
 				break;
 			}
 		}
@@ -739,7 +823,7 @@ function buildFallbackExchange(item, options) {
 
 	var request = {
 		method: method,
-		url: inspectorRedactUrl(reqUrl),
+		url: inspectorRedactUrl(reqUrl, redactOptions),
 		headers: inspectorRedactHeaders(headers),
 	};
 	if (sanitizedBody !== undefined && sanitizedBody !== '') {

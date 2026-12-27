@@ -22,6 +22,7 @@ import {
 	redactFormBody,
 	extractSecretValues,
 	scrubSecretValues,
+	type RedactOptions,
 } from './utils/payload-utils';
 import {
 	AuditResultItem,
@@ -377,10 +378,11 @@ function sanitizeAndTruncateBody(
 	body: string,
 	contentType: string | undefined,
 	secretValues: readonly string[],
+	redactOptions?: RedactOptions,
 ): { body: string; bodyTruncated?: true } {
-	let sanitized = redactJsonBody(body);
+	let sanitized = redactJsonBody(body, redactOptions);
 	if (contentType && contentType.toLowerCase().includes('application/x-www-form-urlencoded')) {
-		sanitized = redactFormBody(sanitized);
+		sanitized = redactFormBody(sanitized, redactOptions);
 	}
 	sanitized = scrubSecretValues(sanitized, secretValues);
 	return truncateExchangeBody(sanitized);
@@ -432,26 +434,33 @@ export async function sendRequest(
 		reqHeaders: Headers | Record<string, string> | undefined,
 		reqBody: unknown,
 		resolveIp: string | undefined,
-	): HttpRequestSnapshot => {
-		const secrets = extractSecretValues(reqHeaders, reqUrl);
-		capturedRequestSecrets = secrets;
-		const reqContentType = getHeaderValue(reqHeaders, 'content-type');
-		const bodyStr = serializeRequestBody(reqBody);
-		const truncatedBody =
-			bodyStr !== undefined && bodyStr !== ''
-				? sanitizeAndTruncateBody(bodyStr, reqContentType, secrets)
-				: undefined;
-		const cappedHeaders = captureCappedHeaders(reqHeaders, caseMap, secrets);
-		return {
-			method,
-			url: redactUrl(reqUrl),
-			headers: cappedHeaders.headers,
-			...(cappedHeaders.headersTruncated ? { headersTruncated: true } : {}),
-			...(truncatedBody ? truncatedBody : {}),
-			...(resolveIp ? { originIpOverride: resolveIp } : {}),
-		};
+		preserveValue?: string,
+	): HttpRequestSnapshot | undefined => {
+		try {
+			const redactOptions = preserveValue ? { preserveValue } : undefined;
+			const secrets = extractSecretValues(reqHeaders, reqUrl, redactOptions);
+			capturedRequestSecrets = secrets;
+			const reqContentType = getHeaderValue(reqHeaders, 'content-type');
+			const bodyStr = serializeRequestBody(reqBody);
+			const truncatedBody =
+				bodyStr !== undefined && bodyStr !== ''
+					? sanitizeAndTruncateBody(bodyStr, reqContentType, secrets, redactOptions)
+					: undefined;
+			const cappedHeaders = captureCappedHeaders(reqHeaders, caseMap, secrets);
+			return {
+				method,
+				url: redactUrl(reqUrl, redactOptions),
+				headers: cappedHeaders.headers,
+				...(cappedHeaders.headersTruncated ? { headersTruncated: true } : {}),
+				...(truncatedBody ? truncatedBody : {}),
+				...(resolveIp ? { originIpOverride: resolveIp } : {}),
+			};
+		} catch {
+			return undefined;
+		}
 	};
 	let capturedRequest: HttpRequestSnapshot | undefined;
+	let effectivePayload = payload;
 	try {
 		let resp: Response;
 		const headers = headersObj ? new Headers(headersObj) : undefined;
@@ -460,6 +469,7 @@ export async function sendRequest(
 		// Apply WAF-specific payload modifications if WAF is detected
 		// Use the first bypass variation for the detected WAF.
 		const finalPayload = detectedWAF && payload ? firstWAFSpecificVariant(detectedWAF, payload) : payload;
+		effectivePayload = finalPayload;
 
 		// Build the final URL: if it contains {PAYLOAD}, substitute directly;
 		// otherwise append as a query parameter using ? or &
@@ -480,20 +490,27 @@ export async function sendRequest(
 		// Validate finalUrl after substitution to prevent SSRF
 		if (!isValidTargetUrl(finalUrl, { allowLocal: options?.allowLocal })) {
 			console.error(`Blocked SSRF attempt to: ${redactUrl(finalUrl)}`);
+			let ssrfExchange: HttpExchangeSnapshot | undefined;
+			if (captureExchange) {
+				try {
+					const reqSnap = makeRequestSnapshot(finalUrl, headersObj, undefined, undefined, finalPayload);
+					if (reqSnap) {
+						ssrfExchange = {
+							request: reqSnap,
+							response: { status: 'BLOCKED', headers: {}, body: '', error: 'ssrf_blocked' },
+						};
+					}
+				} catch {
+					ssrfExchange = undefined;
+				}
+			}
 			return {
 				status: 'BLOCKED',
 				is_redirect: false,
 				responseTime: 0,
 				error: 'ssrf_blocked',
 				bodyText: '',
-				...(captureExchange
-					? {
-							exchange: {
-								request: makeRequestSnapshot(finalUrl, headersObj, undefined, undefined),
-								response: { status: 'BLOCKED', headers: {}, body: '', error: 'ssrf_blocked' },
-							} satisfies HttpExchangeSnapshot,
-						}
-					: {}),
+				...(ssrfExchange ? { exchange: ssrfExchange } : {}),
 			};
 		}
 
@@ -511,20 +528,27 @@ export async function sendRequest(
 			// result means it was private/reserved/malformed — refuse rather than fetch.
 			if (!override) {
 				console.error('Blocked invalid or restricted origin IP override');
+				let invalidOriginExchange: HttpExchangeSnapshot | undefined;
+				if (captureExchange) {
+					try {
+						const reqSnap = makeRequestSnapshot(finalUrl, headersObj, undefined, undefined, finalPayload);
+						if (reqSnap) {
+							invalidOriginExchange = {
+								request: reqSnap,
+								response: { status: 'BLOCKED', headers: {}, body: '', error: 'invalid_origin_ip' },
+							};
+						}
+					} catch {
+						invalidOriginExchange = undefined;
+					}
+				}
 				return {
 					status: 'BLOCKED',
 					is_redirect: false,
 					responseTime: 0,
 					error: 'invalid_origin_ip',
 					bodyText: '',
-					...(captureExchange
-						? {
-								exchange: {
-									request: makeRequestSnapshot(finalUrl, headersObj, undefined, undefined),
-									response: { status: 'BLOCKED', headers: {}, body: '', error: 'invalid_origin_ip' },
-								} satisfies HttpExchangeSnapshot,
-							}
-						: {}),
+					...(invalidOriginExchange ? { exchange: invalidOriginExchange } : {}),
 				};
 			}
 			overrideResolveIp = override.resolveIp;
@@ -569,7 +593,13 @@ export async function sendRequest(
 			}
 
 			if (captureExchange) {
-				capturedRequest = makeRequestSnapshot(finalUrl, currentHeaders ?? headersObj, currentBody, overrideResolveIp);
+				capturedRequest = makeRequestSnapshot(
+					finalUrl,
+					currentHeaders ?? headersObj,
+					currentBody,
+					overrideResolveIp,
+					finalPayload,
+				);
 			}
 
 			let redirectCount = 0;
@@ -599,27 +629,34 @@ export async function sendRequest(
 					const nextUrl = new URL(location, currentUrl).toString();
 					if (!isValidTargetUrl(nextUrl, { allowLocal: options?.allowLocal })) {
 						console.error(`Blocked SSRF redirect attempt to: ${redactUrl(nextUrl)}`);
-						const redactedNext = redactUrl(nextUrl);
+						let redirectExchange: HttpExchangeSnapshot | undefined;
+						if (captureExchange && capturedRequest) {
+							try {
+								const redactedNext = redactUrl(
+									nextUrl,
+									finalPayload ? { preserveValue: finalPayload } : undefined,
+								);
+								redirectExchange = {
+									request: capturedRequest,
+									response: {
+										status: 'BLOCKED',
+										headers: {},
+										body: '',
+										...(redactedNext !== capturedRequest.url ? { finalUrl: redactedNext } : {}),
+										error: 'ssrf_blocked',
+									},
+								};
+							} catch {
+								redirectExchange = undefined;
+							}
+						}
 						return {
 							status: 'BLOCKED',
 							is_redirect: true,
 							responseTime: Date.now() - startTime,
 							error: 'ssrf_blocked',
 							bodyText: '',
-							...(captureExchange && capturedRequest
-								? {
-										exchange: {
-											request: capturedRequest,
-											response: {
-												status: 'BLOCKED',
-												headers: {},
-												body: '',
-												...(redactedNext !== capturedRequest.url ? { finalUrl: redactedNext } : {}),
-												error: 'ssrf_blocked',
-											},
-										} satisfies HttpExchangeSnapshot,
-									}
-								: {}),
+							...(redirectExchange ? { exchange: redirectExchange } : {}),
 						};
 					}
 					// Leaving the target's own domain means the response would describe some
@@ -720,22 +757,29 @@ export async function sendRequest(
 
 		let exchange: HttpExchangeSnapshot | undefined;
 		if (captureExchange && capturedRequest) {
-			const redactedFinal = redactUrl(finalRequestUrl);
-			const respContentType = resp.headers?.get?.('content-type') ?? undefined;
-			const truncatedRespBody = sanitizeAndTruncateBody(bodyText, respContentType, capturedRequestSecrets);
-			const cappedRespHeaders = captureCappedHeaders(resp.headers, undefined, capturedRequestSecrets);
-			exchange = {
-				request: capturedRequest,
-				response: {
-					status: resp.status,
-					...(resp.statusText ? { statusText: resp.statusText } : {}),
-					headers: cappedRespHeaders.headers,
-					...(cappedRespHeaders.headersTruncated ? { headersTruncated: true } : {}),
-					...truncatedRespBody,
-					...(redactedFinal !== capturedRequest.url ? { finalUrl: redactedFinal } : {}),
-					error: null,
-				},
-			};
+			try {
+				const redactedFinal = redactUrl(
+					finalRequestUrl,
+					finalPayload ? { preserveValue: finalPayload } : undefined,
+				);
+				const respContentType = resp.headers?.get?.('content-type') ?? undefined;
+				const truncatedRespBody = sanitizeAndTruncateBody(bodyText, respContentType, capturedRequestSecrets);
+				const cappedRespHeaders = captureCappedHeaders(resp.headers, undefined, capturedRequestSecrets);
+				exchange = {
+					request: capturedRequest,
+					response: {
+						status: resp.status,
+						...(resp.statusText ? { statusText: resp.statusText } : {}),
+						headers: cappedRespHeaders.headers,
+						...(cappedRespHeaders.headersTruncated ? { headersTruncated: true } : {}),
+						...truncatedRespBody,
+						...(redactedFinal !== capturedRequest.url ? { finalUrl: redactedFinal } : {}),
+						error: null,
+					},
+				};
+			} catch {
+				exchange = undefined;
+			}
 		}
 
 		return {
@@ -757,20 +801,28 @@ export async function sendRequest(
 		} else if (e && (e.code === 'ECONNRESET' || e.message?.toLowerCase().includes('reset'))) {
 			errorType = 'connection_reset';
 		}
+		let errorExchange: HttpExchangeSnapshot | undefined;
+		if (captureExchange) {
+			try {
+				const reqSnap =
+					capturedRequest ?? makeRequestSnapshot(url, headersObj, undefined, undefined, effectivePayload);
+				if (reqSnap) {
+					errorExchange = {
+						request: reqSnap,
+						response: { status: 'ERR', headers: {}, body: '', error: errorType },
+					};
+				}
+			} catch {
+				errorExchange = undefined;
+			}
+		}
 		return {
 			status: 'ERR',
 			is_redirect: false,
 			responseTime: 0,
 			error: errorType,
 			bodyText: '',
-			...(captureExchange
-				? {
-						exchange: {
-							request: capturedRequest ?? makeRequestSnapshot(url, headersObj, undefined, undefined),
-							response: { status: 'ERR', headers: {}, body: '', error: errorType },
-						} satisfies HttpExchangeSnapshot,
-					}
-				: {}),
+			...(errorExchange ? { exchange: errorExchange } : {}),
 		};
 	}
 }

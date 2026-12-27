@@ -503,20 +503,21 @@ export function buildFallbackExchange(
 		headers[options.hit.headerName] = options.hit.headerValue ?? '';
 	}
 
-	const secretValues = extractSecretValues(headers, reqUrl);
+	const redactOptions = payload ? { preserveValue: payload } : undefined;
+	const secretValues = extractSecretValues(headers, reqUrl, redactOptions);
 	let sanitizedBody = body;
 	if (sanitizedBody !== undefined && sanitizedBody !== '') {
-		sanitizedBody = redactJsonBody(sanitizedBody);
+		sanitizedBody = redactJsonBody(sanitizedBody, redactOptions);
 		const contentTypeKey = Object.keys(headers).find((k) => k.toLowerCase() === 'content-type');
 		if (contentTypeKey && headers[contentTypeKey].toLowerCase().includes('application/x-www-form-urlencoded')) {
-			sanitizedBody = redactFormBody(sanitizedBody);
+			sanitizedBody = redactFormBody(sanitizedBody, redactOptions);
 		}
 		sanitizedBody = scrubSecretValues(sanitizedBody, secretValues);
 	}
 
 	const request: HttpRequestSnapshot = {
 		method,
-		url: redactUrl(reqUrl),
+		url: redactUrl(reqUrl, redactOptions),
 		headers: redactHeaders(headers),
 		...(sanitizedBody !== undefined && sanitizedBody !== '' ? { body: sanitizedBody } : {}),
 	};

@@ -10,6 +10,9 @@ import {
 	redactFormBody,
 	extractSecretValues,
 	scrubSecretValues,
+	isSensitiveFieldName,
+	MAX_JSON_REDACT_DEPTH,
+	DEEPLY_NESTED_JSON_REDACTED,
 } from '../src/utils/payload-utils';
 
 describe('payload-utils', () => {
@@ -312,6 +315,132 @@ describe('payload-utils', () => {
 			expect(scrubbed).not.toContain('demo-url-pass');
 			expect(scrubbed).not.toContain('demo-sess-77');
 			expect(scrubbed).toContain('[REDACTED]');
+		});
+
+		it('handles deeply nested JSON iteratively without stack overflow (5000 and 100000 levels)', () => {
+			const nested5000 = '['.repeat(5000) + ']'.repeat(5000);
+			const nested100000 = '['.repeat(100000) + ']'.repeat(100000);
+			expect(redactJsonBody(nested5000)).toBe(DEEPLY_NESTED_JSON_REDACTED);
+			expect(redactJsonBody(nested100000)).toBe(DEEPLY_NESTED_JSON_REDACTED);
+
+			const atLimit = '['.repeat(MAX_JSON_REDACT_DEPTH) + ']'.repeat(MAX_JSON_REDACT_DEPTH);
+			const overLimit = '['.repeat(MAX_JSON_REDACT_DEPTH + 1) + ']'.repeat(MAX_JSON_REDACT_DEPTH + 1);
+			expect(redactJsonBody(atLimit)).toBe(atLimit);
+			expect(redactJsonBody(overLimit)).toBe(DEEPLY_NESTED_JSON_REDACTED);
+
+			// Brackets inside a JSON string literal must not trip the depth guard
+			const stringBrackets = JSON.stringify({ data: '['.repeat(200) + ']'.repeat(200), token: 'demo-tok-1' });
+			const redactedStringBrackets = JSON.parse(redactJsonBody(stringBrackets));
+			expect(redactedStringBrackets.token).toBe('[REDACTED]');
+			expect(redactedStringBrackets.data).toHaveLength(400);
+		});
+
+		it('matches key and auth on word boundaries without redacting keyword or author', () => {
+			const shouldRedact = [
+				'key',
+				'api_key',
+				'apikey',
+				'apiKey',
+				'accessKey',
+				'x-api-key',
+				'x-auth-key',
+				'X-Goog-Api-Key',
+				'auth',
+				'authorization',
+				'Proxy-Authorization',
+				'x-auth-token',
+				'authHeader',
+				'Private-Token',
+				'X-Vault-Token',
+				'X-Amz-Security-Token',
+				'CF-Access-Client-Secret',
+				'X-Session-Id',
+			];
+			const shouldKeep = ['keyword', 'keywords', 'search_keyword', 'author', 'author_id', 'authorName', 'X-Author', 'X-Bypass'];
+
+			for (const name of shouldRedact) {
+				expect(isSensitiveFieldName(name)).toBe(true);
+			}
+			for (const name of shouldKeep) {
+				expect(isSensitiveFieldName(name)).toBe(false);
+			}
+
+			expect(redactUrl('https://example.com/search?keyword=test&author=bob&api_key=demo-k1&apikey=demo-k2')).toBe(
+				'https://example.com/search?keyword=test&author=bob&api_key=%5BREDACTED%5D&apikey=%5BREDACTED%5D',
+			);
+			const headers = redactHeaders({
+				'X-Author': 'bob',
+				'X-Keyword': 'test',
+				'x-auth-key': 'demo-ak',
+				'X-Goog-Api-Key': 'demo-gk',
+				'Private-Token': 'demo-pt',
+				'X-Vault-Token': 'demo-vt',
+				'X-Amz-Security-Token': 'demo-at',
+				'CF-Access-Client-Secret': 'demo-cf',
+				'X-Session-Id': 'demo-si',
+			});
+			expect(headers['X-Author']).toBe('bob');
+			expect(headers['X-Keyword']).toBe('test');
+			for (const k of [
+				'x-auth-key',
+				'X-Goog-Api-Key',
+				'Private-Token',
+				'X-Vault-Token',
+				'X-Amz-Security-Token',
+				'CF-Access-Client-Secret',
+				'X-Session-Id',
+			]) {
+				expect(headers[k]).toBe('[REDACTED]');
+			}
+		});
+
+		it('preserves values equal to preserveValue in URL, JSON, form body, and extractSecretValues while redacting sibling secrets', () => {
+			const payload = "' OR 1=1--";
+			const opts = { preserveValue: payload };
+
+			const urlOut = redactUrl(
+				`https://example.com/search?keyword=${encodeURIComponent(payload)}&key=${encodeURIComponent(payload)}&token=demo-real-tok`,
+				opts,
+			);
+			const parsedUrl = new URL(urlOut);
+			expect(parsedUrl.searchParams.get('keyword')).toBe(payload);
+			expect(parsedUrl.searchParams.get('key')).toBe(payload);
+			expect(parsedUrl.searchParams.get('token')).toBe('[REDACTED]');
+
+			const dupUrl = new URL(redactUrl(`https://example.com/?key=demo-real-key&key=${encodeURIComponent(payload)}`, opts));
+			expect(dupUrl.searchParams.getAll('key')).toEqual(['[REDACTED]', payload]);
+
+			const jsonIn = JSON.stringify({
+				password: payload,
+				api_key: 'demo-real-api-key',
+				keyword: payload,
+				author: 'alice',
+			});
+			const jsonOut = JSON.parse(redactJsonBody(jsonIn, opts));
+			expect(jsonOut.password).toBe(payload);
+			expect(jsonOut.api_key).toBe('[REDACTED]');
+			expect(jsonOut.keyword).toBe(payload);
+			expect(jsonOut.author).toBe('alice');
+
+			const formIn = new URLSearchParams([
+				['key', 'demo-real-form-key'],
+				['key', payload],
+				['password', payload],
+				['token', 'demo-real-form-tok'],
+			]).toString();
+			const formOut = new URLSearchParams(redactFormBody(formIn, opts));
+			expect(formOut.getAll('key')).toEqual(['[REDACTED]', payload]);
+			expect(formOut.get('password')).toBe(payload);
+			expect(formOut.get('token')).toBe('[REDACTED]');
+
+			const secrets = extractSecretValues(
+				{ 'X-Auth-Key': payload, 'X-Vault-Token': 'demo-vault-real' },
+				`https://example.com/?key=${encodeURIComponent(payload)}&token=demo-tok-real`,
+				opts,
+			);
+			expect(secrets).not.toContain(payload);
+			expect(secrets).toContain('demo-vault-real');
+			expect(secrets).toContain('demo-tok-real');
 		});
 	});
 });
