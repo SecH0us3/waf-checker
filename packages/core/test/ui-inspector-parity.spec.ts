@@ -277,6 +277,7 @@ describe('Web UI inspector.js parity with core', () => {
 		expect(sample.exchange).toBeDefined();
 		expect(sample.userAgentBypass?.hits[0].exchange).toBeDefined();
 
+		const sampleBodyPwd = 'cccc-4444';
 		const fallbackItems: AuditResultItem[] = [
 			{ category: 'SQL Injection', method: 'GET', payload: "' OR 1=1", status: 403, responseTime: 10 },
 			{ category: 'Sensitive Files', method: 'GET', payload: '/.env', status: 200, responseTime: 10 },
@@ -292,7 +293,7 @@ describe('Web UI inspector.js parity with core', () => {
 			{
 				category: 'SQL Injection',
 				method: 'POST',
-				payload: '{"password":"demo-body-pass","ok":"1"}',
+				payload: JSON.stringify({ password: sampleBodyPwd, ok: '1' }),
 				status: 200,
 				responseTime: 10,
 			},

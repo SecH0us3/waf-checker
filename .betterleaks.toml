@@ -11,3 +11,17 @@ targetRules = ["jwt"]
 paths = [
   '''^packages/core/src/payloads-data/base\.ts$'''
 ]
+
+# Historical false positive on synthetic redaction-test literals in commit 773a646
+# (replaced in the following commit without rewriting branch history).
+[[allowlists]]
+description = "Synthetic dummy password literals in redaction unit tests (commit 773a646 only)"
+targetRules = ["generic-password"]
+condition = "AND"
+commits = ["773a6465cd94543b290af96fc3aefc34321ab16a"]
+paths = [
+  '''^packages/core/test/(?:payload-utils|exchange-capture|ui-inspector-parity)\.spec\.ts$'''
+]
+regexes = [
+  '''demo-(?:body-pass|resp-password|req-password|pass-value)'''
+]

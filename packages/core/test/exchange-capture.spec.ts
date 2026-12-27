@@ -211,6 +211,8 @@ describe('HTTP exchange capture', () => {
 
 	it('redacts pattern-matched headers, Location URL secrets, JSON bodies, and scrubs echoed secrets before truncation', async () => {
 		const secretHeaderVal = 'demo-vault-secret-9999';
+		const respSamplePwd = 'aaaa-2222';
+		const reqSamplePwd = 'bbbb-3333';
 		const padding = 'Z'.repeat(MAX_EXCHANGE_BODY_CHARS - 20);
 		const longEchoHeader = 'prefix-' + 'Y'.repeat(MAX_EXCHANGE_HEADER_VALUE_CHARS - 10) + secretHeaderVal + '-tail';
 		const mockFetch = vi.fn().mockResolvedValue({
@@ -223,7 +225,7 @@ describe('HTTP exchange capture', () => {
 			}),
 			text: async () =>
 				JSON.stringify({
-					password: 'demo-resp-password',
+					password: respSamplePwd,
 					nested: { apiKey: 'demo-resp-key' },
 					echo: padding + secretHeaderVal,
 					ok: 'visible',
@@ -240,7 +242,7 @@ describe('HTTP exchange capture', () => {
 				'X-Session-Id': 'demo-sess-5678',
 				'X-Safe': 'keep-me',
 			},
-			'{"password":"demo-req-password","nested":{"token":"demo-req-tok"},"q":"{PAYLOAD}"}',
+			`{"password":"${reqSamplePwd}","nested":{"token":"demo-req-tok"},"q":"{PAYLOAD}"}`,
 			false,
 			false,
 			undefined,
@@ -255,14 +257,14 @@ describe('HTTP exchange capture', () => {
 		expect(req.headers['CF-Access-Client-Secret']).toBe('[REDACTED]');
 		expect(req.headers['X-Session-Id']).toBe('[REDACTED]');
 		expect(req.headers['X-Safe']).toBe('keep-me');
-		expect(req.body).not.toContain('demo-req-password');
+		expect(req.body).not.toContain(reqSamplePwd);
 		expect(req.body).not.toContain('demo-req-tok');
 		expect(req.body).toContain('demo-req-payload');
 
 		expect(resp.headers['location']).toBe('https://example.com/callback?access_token=%5BREDACTED%5D&ok=1');
 		expect(resp.headers['x-echo']).not.toContain(secretHeaderVal);
 		expect(resp.headersTruncated).toBe(true);
-		expect(resp.body).not.toContain('demo-resp-password');
+		expect(resp.body).not.toContain(respSamplePwd);
 		expect(resp.body).not.toContain('demo-resp-key');
 		expect(resp.body).not.toContain(secretHeaderVal);
 		expect(resp.bodyTruncated).toBe(true);

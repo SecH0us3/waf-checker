@@ -276,9 +276,10 @@ describe('payload-utils', () => {
 
 	describe('redactJsonBody / redactFormBody / secret scrubbing', () => {
 		it('redacts sensitive keys recursively in JSON bodies and leaves non-JSON untouched', () => {
+			const samplePwd = 'aaaa-1111';
 			const input = JSON.stringify({
 				user: 'alice',
-				password: 'demo-pass-value',
+				password: samplePwd,
 				nested: { apiKey: 'demo-api-val', safe: true },
 				list: [{ sessionId: 'demo-sess-val', credential: 'demo-cred-val' }],
 			});
