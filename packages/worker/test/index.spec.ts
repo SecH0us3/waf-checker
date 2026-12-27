@@ -139,10 +139,15 @@ describe('WAF Checker API', () => {
 		expect(data.error).toBe('Invalid URL or restricted IP');
 	});
 
-	it('serves main.js and renderReport renders table with responseTime without errors', async () => {
-		const response = await SELF.fetch('https://example.com/main.js');
-		expect(response.status).toBe(200);
-		const code = await response.text();
+	it('serves inspector.js and main.js and renderReport shows effective bypass status and safe escaping', async () => {
+		const [inspRes, mainRes] = await Promise.all([
+			SELF.fetch('https://example.com/inspector.js'),
+			SELF.fetch('https://example.com/main.js'),
+		]);
+		expect(inspRes.status).toBe(200);
+		expect(mainRes.status).toBe(200);
+		const inspCode = await inspRes.text();
+		const code = await mainRes.text();
 
 		const sandbox = {
 			window: {} as any,
@@ -154,11 +159,29 @@ describe('WAF Checker API', () => {
 			} as any,
 			setTimeout: (fn: Function) => fn(),
 		};
-		const fn = new Function('window', 'document', 'setTimeout', code + '\nreturn renderReport;');
-		const renderReport = fn(sandbox.window, sandbox.document, sandbox.setTimeout);
+		const fn = new Function('window', 'document', 'setTimeout', inspCode + '\n' + code + '\nreturn { renderReport, escapeHtml };');
+		const { renderReport, escapeHtml } = fn(sandbox.window, sandbox.document, sandbox.setTimeout);
+
+		// escapeHtml must escape all 5 HTML/attribute characters
+		const xssPayload = '"><img src=x onerror=alert(1)>';
+		expect(escapeHtml(xssPayload)).toBe('&quot;&gt;&lt;img src=x onerror=alert(1)&gt;');
+		expect(escapeHtml("a'b&c")).toBe('a&#39;b&amp;c');
+
 		const html = renderReport([
 			{ category: 'SQL Injection', method: 'GET', payload: 'union select', status: 200, responseTime: 120 },
 			{ category: 'Sensitive Files', method: 'GET', payload: '/.git/config', status: 404, responseTime: 95 },
+			{
+				category: 'XSS',
+				method: 'GET',
+				payload: xssPayload,
+				status: 403,
+				responseTime: 50,
+				userAgentBypass: {
+					bypassed: true,
+					tested: 1,
+					hits: [{ name: 'Googlebot', userAgent: 'Googlebot/2.1', status: 200, verdict: 'exposed' }],
+				},
+			},
 			{
 				category: 'XSS',
 				method: 'GET',
@@ -168,7 +191,19 @@ describe('WAF Checker API', () => {
 				ipHeaderBypass: {
 					bypassed: true,
 					tested: 4,
-					hits: [{ header: 'X-Forwarded-For', value: '127.0.0.1', status: 200, verdict: 'passed' }],
+					hits: [{ name: 'XFF-Loopback', headerName: 'X-Forwarded-For', headerValue: '127.0.0.1', status: 200, verdict: 'passed' }],
+				},
+			},
+			{
+				category: 'XSS',
+				method: 'GET',
+				payload: '<svg onload=alert(1)>',
+				status: 403,
+				responseTime: 55,
+				ipHeaderBypass: {
+					bypassed: true,
+					tested: 2,
+					hits: [{ header: 'X-Real-IP', value: '10.0.0.1', status: 200, verdict: 'passed' }],
 				},
 			},
 			{
@@ -199,10 +234,150 @@ describe('WAF Checker API', () => {
 		expect(html).toContain('showVirtualPatchModal(\'misses\')');
 		expect(html).toContain('Trusted IP Header Allow-List Bypass Detected');
 		expect(html).toContain('IP bypass via X-Forwarded-For: 127.0.0.1');
+		expect(html).toContain('IP bypass via X-Real-IP: 10.0.0.1');
 		expect(html).toContain('Host:Port Rule Bypass Detected');
 		expect(html).toContain('Host:port bypass via example.com:443');
 		expect(html).toContain('Origin Baseline Returns 403/406');
 		expect(html).toContain('Origin 403');
+		expect(html).not.toContain('<img src=x onerror=alert(1)>');
+
+		// Bypassed rows show effective status (200) in red, never payload-green, with baseline metadata
+		expect(html).toContain(`data-result-index='2' data-status='200' data-baseline-status='403'`);
+		expect(html).toContain(`data-sort-value='200'>200<div class='bypass-orig-status'`);
+		expect(html).toContain('was 403');
+		const uaRowMatch = /<tr data-result-index='2'[\s\S]*?<\/tr>/.exec(html);
+		expect(uaRowMatch).not.toBeNull();
+		expect(uaRowMatch![0]).toContain('status-red');
+		expect(uaRowMatch![0]).not.toContain('status-green');
+		expect(uaRowMatch![0]).not.toContain('payload-green');
+	});
+
+	it('openRequestInspector renders safely via textContent without ever writing innerHTML and switches variants', async () => {
+		const [inspRes, mainRes] = await Promise.all([
+			SELF.fetch('https://example.com/inspector.js'),
+			SELF.fetch('https://example.com/main.js'),
+		]);
+		const inspCode = await inspRes.text();
+		const mainCode = await mainRes.text();
+
+		let innerHtmlWrites = 0;
+		const makeEl = (id = '') => {
+			const el: any = {
+				id,
+				className: '',
+				style: {},
+				attributes: {} as Record<string, string>,
+				children: [] as any[],
+				listeners: {} as Record<string, Function[]>,
+				_text: '',
+				get textContent() { return this._text; },
+				set textContent(v: string) { this._text = String(v); },
+				get innerHTML() { return ''; },
+				set innerHTML(_v: string) { innerHtmlWrites++; },
+				get firstChild() { return this.children[0] || null; },
+				appendChild(child: any) { this.children.push(child); return child; },
+				removeChild(child: any) { this.children = this.children.filter((c: any) => c !== child); return child; },
+				setAttribute(k: string, v: string) { this.attributes[k] = String(v); },
+				getAttribute(k: string) { return this.attributes[k]; },
+				addEventListener(ev: string, fn: Function) {
+					this.listeners[ev] = this.listeners[ev] || [];
+					this.listeners[ev].push(fn);
+				},
+			};
+			return el;
+		};
+
+		const ids = [
+			'requestInspectorModal',
+			'requestInspectorTitle',
+			'inspectorStatusBadge',
+			'inspectorMeta',
+			'inspectorVariantWrap',
+			'inspectorVariants',
+			'inspectorCopyCurlBtn',
+			'inspectorCurlPre',
+			'inspectorRedactedNote',
+			'inspectorCopyReqBtn',
+			'inspectorReqNote',
+			'inspectorRequestPre',
+			'inspectorCopyRespBtn',
+			'inspectorFinalUrlNote',
+			'inspectorResponsePre',
+		];
+		const elMap = new Map<string, any>(ids.map((id) => [id, makeEl(id)]));
+		let shown = false;
+		const bootstrapMock = {
+			Modal: {
+				getOrCreateInstance: () => ({ show: () => { shown = true; } }),
+			},
+		};
+		const docMock = {
+			getElementById: (id: string) => elMap.get(id) || null,
+			querySelectorAll: () => [],
+			addEventListener: () => {},
+			createElement: (tag: string) => makeEl(tag),
+			readyState: 'loading',
+		};
+		const fn = new Function('window', 'document', 'bootstrap', 'setTimeout', inspCode + '\n' + mainCode + '\nreturn openRequestInspector;');
+		const openRequestInspector = fn({}, docMock, bootstrapMock, (f: Function) => f());
+
+		const xssBody = '<script>alert(1)</script><img src=x onerror=alert(2)>';
+		openRequestInspector(
+			{
+				category: 'XSS',
+				method: 'GET',
+				payload: xssBody,
+				status: 403,
+				verdict: 'blocked',
+				responseTime: 30,
+				exchange: {
+					request: { method: 'GET', url: 'https://example.com/q?test=1', headers: { Authorization: '[REDACTED]' } },
+					response: { status: 403, statusText: 'Forbidden', headers: { 'X-Resp': 'blocked' }, body: 'blocked-body' },
+				},
+				userAgentBypass: {
+					bypassed: true,
+					tested: 1,
+					hits: [
+						{
+							name: 'Googlebot',
+							userAgent: 'Googlebot/2.1',
+							status: 200,
+							verdict: 'exposed',
+							exchange: {
+								request: {
+									method: 'GET',
+									url: 'https://example.com/q?test=1',
+									headers: { 'User-Agent': 'Googlebot/2.1', Authorization: '[REDACTED]' },
+								},
+								response: {
+									status: 200,
+									statusText: 'OK',
+									headers: { 'X-Echo': xssBody },
+									body: xssBody,
+								},
+							},
+						},
+					],
+				},
+			},
+			{ targetUrl: 'https://example.com/q', followRedirect: false },
+		);
+
+		expect(shown).toBe(true);
+		expect(innerHtmlWrites).toBe(0);
+		expect(elMap.get('inspectorStatusBadge').textContent).toBe('403 → 200 (BYPASS)');
+		expect(elMap.get('inspectorCurlPre').textContent).toContain(`-H 'User-Agent: Googlebot/2.1'`);
+		expect(elMap.get('inspectorResponsePre').textContent).toContain(xssBody);
+		expect(elMap.get('inspectorRedactedNote').style.display).toBe('');
+
+		// Switch to initial blocked (403) variant
+		const variantButtons = elMap.get('inspectorVariants').children;
+		expect(variantButtons).toHaveLength(2);
+		expect(variantButtons[0].textContent).toBe('UA bypass: Googlebot (200)');
+		expect(variantButtons[1].textContent).toBe('Initial blocked (403)');
+		variantButtons[1].listeners.click[0]();
+		expect(elMap.get('inspectorCurlPre').textContent).not.toContain('Googlebot/2.1');
+		expect(elMap.get('inspectorResponsePre').textContent).toContain('blocked-body');
 	});
 
 	it('handles /api/virtual-patch with includeMisses: true for 404 status vectors', async () => {
@@ -375,5 +550,25 @@ describe('WAF Checker API', () => {
 		const data: any = await res.json();
 		expect(Array.isArray(data)).toBe(true);
 		expect(data).toHaveLength(1);
+	});
+
+	it('returns exchange only when includeExchange=1 is set on /api/check', async () => {
+		const withoutRes = await SELF.fetch(
+			'https://example.com/api/check?url=https://example.com&categories=SQL%20Injection&pageSize=1&spoofUserAgent=0&spoofIpHeaders=0&calibrateBaseline=0',
+		);
+		expect(withoutRes.status).toBe(200);
+		const withoutData: any = await withoutRes.json();
+		expect(withoutData).toHaveLength(1);
+		expect('exchange' in withoutData[0]).toBe(false);
+
+		const withRes = await SELF.fetch(
+			'https://example.com/api/check?url=https://example.com&categories=SQL%20Injection&pageSize=1&spoofUserAgent=0&spoofIpHeaders=0&calibrateBaseline=0&includeExchange=1',
+		);
+		expect(withRes.status).toBe(200);
+		const withData: any = await withRes.json();
+		expect(withData).toHaveLength(1);
+		expect(withData[0].exchange).toBeDefined();
+		expect(withData[0].exchange.request.method).toBe('GET');
+		expect(withData[0].exchange.response).toBeDefined();
 	});
 });

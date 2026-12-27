@@ -12,7 +12,15 @@ import { HTTPManipulationOptions, HTTPManipulator } from './http-manipulation';
 import { isValidTargetUrl, isInScopeRedirect, applyOriginIpOverride } from './utils/security';
 import { findCanaryRedirect } from './utils/redirect';
 import { substitutePayload, processCustomHeaders, randomUppercase, seededRandom, redactHeaders, redactUrl } from './utils/payload-utils';
-import { AuditResultItem, CheckResultEnvelope, UserAgentBypassInfo, IpHeaderBypassInfo, HostPortBypassInfo } from './reports/types';
+import {
+	AuditResultItem,
+	CheckResultEnvelope,
+	HttpExchangeSnapshot,
+	HttpRequestSnapshot,
+	UserAgentBypassInfo,
+	IpHeaderBypassInfo,
+	HostPortBypassInfo,
+} from './reports/types';
 import { scanTestKey } from './reports/diff';
 import { annotateSeverity } from './reports/severity';
 import { LegitUserAgent, resolveLegitUserAgents } from './payloads-data/legit-user-agents';
@@ -63,7 +71,13 @@ async function probeUserAgentBypass(
 		const { blocked, verdict } = evaluateWAFVerdict(status, res?.bodyText || '', detection, res?.response?.headers, probedPayload, baseline);
 		if (blocked) return;
 		info.bypassed = true;
-		info.hits.push({ name: ua.name, userAgent: ua.userAgent, status, verdict: verdict as 'passed' | 'exposed' });
+		info.hits.push({
+			name: ua.name,
+			userAgent: ua.userAgent,
+			status,
+			verdict: verdict as 'passed' | 'exposed',
+			...(res?.exchange ? { exchange: res.exchange } : {}),
+		});
 	};
 
 	if (legitUserAgents.length === 0) return info;
@@ -107,6 +121,7 @@ export async function probeIpHeaderBypass(
 			headerValue: ipHeader.headerValue,
 			status,
 			verdict: verdict as 'passed' | 'exposed',
+			...(res?.exchange ? { exchange: res.exchange } : {}),
 		});
 	};
 
@@ -214,6 +229,7 @@ export async function probeHostPortBypass(
 		host: hostWithPort,
 		status,
 		verdict: verdict as 'passed' | 'exposed',
+		...(res?.exchange ? { exchange: res.exchange } : {}),
 	});
 	return info;
 }
@@ -262,6 +278,83 @@ export function maxWorkerPageSize(opts: {
 	return Math.max(1, Math.floor((WORKER_SUBREQUEST_LIMIT - WORKER_RESERVED_SUBREQUESTS) / perItem));
 }
 
+export const MAX_EXCHANGE_BODY_CHARS = 2048;
+export const MAX_EXCHANGE_HEADERS = 50;
+export const MAX_EXCHANGE_HEADER_VALUE_CHARS = 512;
+
+const SKIP_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function truncateExchangeBody(text: string): { body: string; bodyTruncated?: true } {
+	if (text.length <= MAX_EXCHANGE_BODY_CHARS) {
+		return { body: text };
+	}
+	return { body: text.slice(0, MAX_EXCHANGE_BODY_CHARS), bodyTruncated: true };
+}
+
+function buildHeaderCaseMap(headersObj?: Record<string, string>): Map<string, string> {
+	const caseMap = new Map<string, string>([
+		['content-type', 'Content-Type'],
+		['host', 'Host'],
+	]);
+	if (headersObj) {
+		for (const key of Object.keys(headersObj)) {
+			if (!SKIP_HEADER_KEYS.has(key)) {
+				caseMap.set(key.toLowerCase(), key);
+			}
+		}
+	}
+	return caseMap;
+}
+
+function captureCappedHeaders(
+	source: Headers | Record<string, string> | undefined,
+	caseMap?: Map<string, string>,
+): Record<string, string> {
+	if (!source) return {};
+	const raw: Record<string, string> = {};
+	if (typeof (source as Headers).forEach === 'function') {
+		(source as Headers).forEach((value, key) => {
+			if (SKIP_HEADER_KEYS.has(key)) return;
+			const displayKey = caseMap?.get(key.toLowerCase()) || key;
+			raw[displayKey] = String(value);
+		});
+	} else {
+		for (const [key, value] of Object.entries(source as Record<string, string>)) {
+			if (SKIP_HEADER_KEYS.has(key)) continue;
+			const displayKey = caseMap?.get(key.toLowerCase()) || key;
+			raw[displayKey] = String(value);
+		}
+	}
+	const redacted = redactHeaders(raw);
+	const capped: Record<string, string> = {};
+	let count = 0;
+	for (const [key, value] of Object.entries(redacted)) {
+		if (count >= MAX_EXCHANGE_HEADERS) break;
+		capped[key] =
+			value.length > MAX_EXCHANGE_HEADER_VALUE_CHARS
+				? value.slice(0, MAX_EXCHANGE_HEADER_VALUE_CHARS) + '…'
+				: value;
+		count++;
+	}
+	return capped;
+}
+
+function serializeRequestBody(body: unknown): string | undefined {
+	if (typeof body === 'string') return body;
+	if (body instanceof URLSearchParams) return body.toString();
+	return undefined;
+}
+
+export interface SendRequestResult {
+	status: number | string;
+	is_redirect: boolean;
+	responseTime: number;
+	response?: Response;
+	bodyText: string;
+	error: string | null;
+	exchange?: HttpExchangeSnapshot;
+}
+
 // Helper function to send request with specified method and payload
 export async function sendRequest(
 	url: string,
@@ -273,9 +366,36 @@ export async function sendRequest(
 	useEnhancedPayloads: boolean = false,
 	detectedWAF?: string,
 	httpManipulation?: HTTPManipulationOptions,
-	options?: { fetch?: typeof fetch; color?: boolean; quiet?: boolean; rawPayload?: boolean; allowLocal?: boolean; originIpOverride?: string },
-) {
+	options?: {
+		fetch?: typeof fetch;
+		color?: boolean;
+		quiet?: boolean;
+		rawPayload?: boolean;
+		allowLocal?: boolean;
+		originIpOverride?: string;
+		captureExchange?: boolean;
+	},
+): Promise<SendRequestResult> {
 	const fetchFn = options?.fetch || globalThis.fetch;
+	const captureExchange = Boolean(options?.captureExchange);
+	const caseMap = captureExchange ? buildHeaderCaseMap(headersObj) : undefined;
+	const makeRequestSnapshot = (
+		reqUrl: string,
+		reqHeaders: Headers | Record<string, string> | undefined,
+		reqBody: unknown,
+		resolveIp: string | undefined,
+	): HttpRequestSnapshot => {
+		const bodyStr = serializeRequestBody(reqBody);
+		const truncatedBody = bodyStr !== undefined && bodyStr !== '' ? truncateExchangeBody(bodyStr) : undefined;
+		return {
+			method,
+			url: redactUrl(reqUrl),
+			headers: captureCappedHeaders(reqHeaders, caseMap),
+			...(truncatedBody ? truncatedBody : {}),
+			...(resolveIp ? { originIpOverride: resolveIp } : {}),
+		};
+	};
+	let capturedRequest: HttpRequestSnapshot | undefined;
 	try {
 		let resp: Response;
 		const headers = headersObj ? new Headers(headersObj) : undefined;
@@ -304,7 +424,21 @@ export async function sendRequest(
 		// Validate finalUrl after substitution to prevent SSRF
 		if (!isValidTargetUrl(finalUrl, { allowLocal: options?.allowLocal })) {
 			console.error(`Blocked SSRF attempt to: ${redactUrl(finalUrl)}`);
-			return { status: 'BLOCKED', is_redirect: false, responseTime: 0, error: 'ssrf_blocked', bodyText: '' };
+			return {
+				status: 'BLOCKED',
+				is_redirect: false,
+				responseTime: 0,
+				error: 'ssrf_blocked',
+				bodyText: '',
+				...(captureExchange
+					? {
+							exchange: {
+								request: makeRequestSnapshot(finalUrl, headersObj, undefined, undefined),
+								response: { status: 'BLOCKED', headers: {}, body: '', error: 'ssrf_blocked' },
+							} satisfies HttpExchangeSnapshot,
+						}
+					: {}),
+			};
 		}
 
 		// Origin-IP bypass test: resolve the target hostname to a user-supplied origin
@@ -321,7 +455,21 @@ export async function sendRequest(
 			// result means it was private/reserved/malformed — refuse rather than fetch.
 			if (!override) {
 				console.error('Blocked invalid or restricted origin IP override');
-				return { status: 'BLOCKED', is_redirect: false, responseTime: 0, error: 'invalid_origin_ip', bodyText: '' };
+				return {
+					status: 'BLOCKED',
+					is_redirect: false,
+					responseTime: 0,
+					error: 'invalid_origin_ip',
+					bodyText: '',
+					...(captureExchange
+						? {
+								exchange: {
+									request: makeRequestSnapshot(finalUrl, headersObj, undefined, undefined),
+									response: { status: 'BLOCKED', headers: {}, body: '', error: 'invalid_origin_ip' },
+								} satisfies HttpExchangeSnapshot,
+							}
+						: {}),
+				};
 			}
 			overrideResolveIp = override.resolveIp;
 		}
@@ -330,6 +478,7 @@ export async function sendRequest(
 		const timeoutId = setTimeout(() => controller.abort(), 10000);
 		let responseTime = 0;
 		let bodyText = '';
+		let finalRequestUrl = finalUrl;
 
 		try {
 			// Manual redirect handling to prevent SSRF bypass
@@ -363,6 +512,10 @@ export async function sendRequest(
 				}
 			}
 
+			if (captureExchange) {
+				capturedRequest = makeRequestSnapshot(finalUrl, currentHeaders ?? headersObj, currentBody, overrideResolveIp);
+			}
+
 			let redirectCount = 0;
 			const maxRedirects = MAX_REDIRECTS;
 
@@ -390,7 +543,28 @@ export async function sendRequest(
 					const nextUrl = new URL(location, currentUrl).toString();
 					if (!isValidTargetUrl(nextUrl, { allowLocal: options?.allowLocal })) {
 						console.error(`Blocked SSRF redirect attempt to: ${redactUrl(nextUrl)}`);
-						return { status: 'BLOCKED', is_redirect: true, responseTime: Date.now() - startTime, error: 'ssrf_blocked', bodyText: '' };
+						const redactedNext = redactUrl(nextUrl);
+						return {
+							status: 'BLOCKED',
+							is_redirect: true,
+							responseTime: Date.now() - startTime,
+							error: 'ssrf_blocked',
+							bodyText: '',
+							...(captureExchange && capturedRequest
+								? {
+										exchange: {
+											request: capturedRequest,
+											response: {
+												status: 'BLOCKED',
+												headers: {},
+												body: '',
+												...(redactedNext !== capturedRequest.url ? { finalUrl: redactedNext } : {}),
+												error: 'ssrf_blocked',
+											},
+										} satisfies HttpExchangeSnapshot,
+									}
+								: {}),
+						};
 					}
 					// Leaving the target's own domain means the response would describe some
 					// other host, so stop here and report the redirect itself.
@@ -445,6 +619,7 @@ export async function sendRequest(
 				break;
 			}
 
+			finalRequestUrl = currentUrl;
 			responseTime = Date.now() - startTime;
 			// Read the body while the timeout is still armed: the abort signal also
 			// ends a body that trickles in, so the whole request, body included, stays
@@ -487,6 +662,23 @@ export async function sendRequest(
 			console.log(logMsg);
 		}
 
+		let exchange: HttpExchangeSnapshot | undefined;
+		if (captureExchange && capturedRequest) {
+			const redactedFinal = redactUrl(finalRequestUrl);
+			const truncatedRespBody = truncateExchangeBody(bodyText);
+			exchange = {
+				request: capturedRequest,
+				response: {
+					status: resp.status,
+					...(resp.statusText ? { statusText: resp.statusText } : {}),
+					headers: captureCappedHeaders(resp.headers),
+					...truncatedRespBody,
+					...(redactedFinal !== capturedRequest.url ? { finalUrl: redactedFinal } : {}),
+					error: null,
+				},
+			};
+		}
+
 		return {
 			status: resp.status,
 			is_redirect: resp.status >= 300 && resp.status < 400,
@@ -494,6 +686,7 @@ export async function sendRequest(
 			response: resp,
 			bodyText,
 			error: null,
+			...(exchange ? { exchange } : {}),
 		};
 	} catch (e: any) {
 		console.error(`Request error for ${redactUrl(url)}:`, e);
@@ -505,7 +698,21 @@ export async function sendRequest(
 		} else if (e && (e.code === 'ECONNRESET' || e.message?.toLowerCase().includes('reset'))) {
 			errorType = 'connection_reset';
 		}
-		return { status: 'ERR', is_redirect: false, responseTime: 0, error: errorType, bodyText: '' };
+		return {
+			status: 'ERR',
+			is_redirect: false,
+			responseTime: 0,
+			error: errorType,
+			bodyText: '',
+			...(captureExchange
+				? {
+						exchange: {
+							request: capturedRequest ?? makeRequestSnapshot(url, headersObj, undefined, undefined),
+							response: { status: 'ERR', headers: {}, body: '', error: errorType },
+						} satisfies HttpExchangeSnapshot,
+					}
+				: {}),
+		};
 	}
 }
 
@@ -1102,6 +1309,12 @@ export interface CheckExecutionOptions {
 	 * the whole plan (the CLI's single page); `total` still counts the unfiltered plan.
 	 */
 	onlyTests?: ReadonlySet<string>;
+	/**
+	 * Capture redacted HTTP request/response snapshots on each result item and
+	 * on any bypass hits (for the Web UI request inspector / curl export).
+	 * Defaults to `false` to keep responses compact for `/api/audit`, cron, and CLI.
+	 */
+	includeExchange?: boolean;
 }
 
 export async function handleApiCheckWithEnvelope(
@@ -1123,6 +1336,7 @@ export async function handleApiCheckWithEnvelope(
 	options?: CheckExecutionOptions,
 ): Promise<CheckResultEnvelope> {
 	const METHODS = methods && methods.length ? methods : ['GET'];
+	const sendOptions = options?.includeExchange ? { ...options, captureExchange: true } : options;
 	// Legitimate-User-Agent and Trusted-IP-Header bypass lists
 	const legitUserAgents = resolveLegitUserAgents(options?.spoofUserAgents);
 	const trustedIpHeaders = resolveTrustedIpHeaders(options?.spoofIpHeaders);
@@ -1339,7 +1553,7 @@ export async function handleApiCheckWithEnvelope(
 				useEnhancedPayloads,
 				detectedWAFType,
 				undefined,
-				options,
+				sendOptions,
 			);
 
 			const bodyText = res?.bodyText || '';
@@ -1371,7 +1585,7 @@ export async function handleApiCheckWithEnvelope(
 							useEnhancedPayloads,
 							detectedWAFType,
 							undefined,
-							options,
+							sendOptions,
 						),
 					legitUserAgents,
 					wafDetectionResult,
@@ -1394,7 +1608,7 @@ export async function handleApiCheckWithEnvelope(
 							useEnhancedPayloads,
 							detectedWAFType,
 							undefined,
-							options,
+							sendOptions,
 						),
 					trustedIpHeaders,
 					wafDetectionResult,
@@ -1423,7 +1637,7 @@ export async function handleApiCheckWithEnvelope(
 							useEnhancedPayloads,
 							detectedWAFType,
 							undefined,
-							options,
+							sendOptions,
 						),
 					fileUrl,
 					wafDetectionResult,
@@ -1450,6 +1664,7 @@ export async function handleApiCheckWithEnvelope(
 				...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 				...(hostPortBypass ? { hostPortBypass } : {}),
 				...(openRedirect ? { openRedirect } : {}),
+				...(res?.exchange ? { exchange: res.exchange } : {}),
 			};
 		};
 
@@ -1507,7 +1722,7 @@ export async function handleApiCheckWithEnvelope(
 									useEnhancedPayloads,
 									detectedWAFType,
 									undefined,
-									options,
+									sendOptions,
 								);
 
 								const bodyText = res?.bodyText || '';
@@ -1536,7 +1751,7 @@ export async function handleApiCheckWithEnvelope(
 												useEnhancedPayloads,
 												detectedWAFType,
 												undefined,
-												options,
+												sendOptions,
 											),
 										legitUserAgents,
 										wafDetectionResult,
@@ -1559,7 +1774,7 @@ export async function handleApiCheckWithEnvelope(
 												useEnhancedPayloads,
 												detectedWAFType,
 												undefined,
-												options,
+												sendOptions,
 											),
 										trustedIpHeaders,
 										wafDetectionResult,
@@ -1588,7 +1803,7 @@ export async function handleApiCheckWithEnvelope(
 												useEnhancedPayloads,
 												detectedWAFType,
 												undefined,
-												options,
+												sendOptions,
 											),
 										url,
 										wafDetectionResult,
@@ -1615,6 +1830,7 @@ export async function handleApiCheckWithEnvelope(
 									userAgentBypass,
 									...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 									...(hostPortBypass ? { hostPortBypass } : {}),
+									...(res?.exchange ? { exchange: res.exchange } : {}),
 								};
 							});
 						}
@@ -1690,7 +1906,7 @@ export async function handleApiCheckWithEnvelope(
 								useEnhancedPayloads,
 								detectedWAFType,
 								undefined,
-								options,
+								sendOptions,
 							);
 
 							const bodyText = res?.bodyText || '';
@@ -1726,7 +1942,7 @@ export async function handleApiCheckWithEnvelope(
 											useEnhancedPayloads,
 											detectedWAFType,
 											undefined,
-											options,
+											sendOptions,
 										),
 									legitUserAgents,
 									wafDetectionResult,
@@ -1759,7 +1975,7 @@ export async function handleApiCheckWithEnvelope(
 												useEnhancedPayloads,
 												detectedWAFType,
 												undefined,
-												options,
+												sendOptions,
 											),
 										eligibleIpHeaders,
 										wafDetectionResult,
@@ -1789,7 +2005,7 @@ export async function handleApiCheckWithEnvelope(
 											useEnhancedPayloads,
 											detectedWAFType,
 											undefined,
-											options,
+											sendOptions,
 										),
 									url,
 									wafDetectionResult,
@@ -1814,6 +2030,7 @@ export async function handleApiCheckWithEnvelope(
 								userAgentBypass,
 								...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 								...(hostPortBypass ? { hostPortBypass } : {}),
+								...(res?.exchange ? { exchange: res.exchange } : {}),
 							};
 						});
 					}

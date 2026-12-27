@@ -80,15 +80,26 @@ export function randomUppercase(str: string, random: () => number = Math.random)
 	return out;
 }
 
+const SENSITIVE_HEADER_NAMES = new Set([
+	'authorization',
+	'proxy-authorization',
+	'cookie',
+	'set-cookie',
+	'x-api-key',
+	'api-key',
+	'x-auth-token',
+	'x-access-token',
+	'x-csrf-token',
+]);
+
 /**
- * Redacts sensitive headers from a headers object
+ * Redacts sensitive headers from a headers object (case-insensitive)
  */
 export function redactHeaders(headers?: Record<string, string>): Record<string, string> {
 	if (!headers) return {};
-	const sensitiveHeaders = ['authorization', 'cookie', 'set-cookie'];
 	const redacted: Record<string, string> = {};
 	for (const [key, value] of Object.entries(headers)) {
-		if (sensitiveHeaders.includes(key.toLowerCase())) {
+		if (SENSITIVE_HEADER_NAMES.has(key.toLowerCase())) {
 			redacted[key] = '[REDACTED]';
 		} else {
 			redacted[key] = value;

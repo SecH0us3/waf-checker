@@ -185,13 +185,27 @@ describe('payload-utils', () => {
 	describe('redactHeaders', () => {
 		it('should redact sensitive headers', () => {
 			const headers = {
-				'Authorization': 'Bearer 123',
-				'Cookie': 'session=abc',
-				'X-Custom': 'val'
+				'Authorization': 'Bearer demo-token-1',
+				'proxy-authorization': 'Basic demo-creds',
+				'Cookie': 'session=demo',
+				'Set-Cookie': 'sid=demo; HttpOnly',
+				'X-API-Key': 'demo-api-key',
+				'api-key': 'demo-key-2',
+				'X-Auth-Token': 'demo-auth',
+				'x-access-token': 'demo-access',
+				'X-CSRF-Token': 'demo-csrf',
+				'X-Custom': 'val',
 			};
 			const redacted = redactHeaders(headers);
 			expect(redacted['Authorization']).toBe('[REDACTED]');
+			expect(redacted['proxy-authorization']).toBe('[REDACTED]');
 			expect(redacted['Cookie']).toBe('[REDACTED]');
+			expect(redacted['Set-Cookie']).toBe('[REDACTED]');
+			expect(redacted['X-API-Key']).toBe('[REDACTED]');
+			expect(redacted['api-key']).toBe('[REDACTED]');
+			expect(redacted['X-Auth-Token']).toBe('[REDACTED]');
+			expect(redacted['x-access-token']).toBe('[REDACTED]');
+			expect(redacted['X-CSRF-Token']).toBe('[REDACTED]');
 			expect(redacted['X-Custom']).toBe('val');
 		});
 		it('should not mutate original headers', () => {
