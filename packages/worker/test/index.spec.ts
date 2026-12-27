@@ -264,6 +264,8 @@ describe('WAF Checker API', () => {
 					payload: 'union select',
 					status: 200,
 					responseTime: 15,
+					severity: 'medium',
+					severityScore: 5.5,
 					cacheHit: { hit: true, indicator: hostileCacheIndicator, ageSeconds: 321 },
 				},
 			],
@@ -272,8 +274,110 @@ describe('WAF Checker API', () => {
 		expect(cacheHtml).toContain('📦 Cache HIT');
 		expect(cacheHtml).toContain('cache-hit-badge');
 		expect(cacheHtml).toContain('age 321s');
+		expect(cacheHtml).toContain('severity lowered.');
 		expect(cacheHtml).toContain('&quot; onmouseover=&quot;alert(1)');
 		expect(cacheHtml).not.toContain('onmouseover="alert(1)"');
+
+		// Tooltip must NOT claim "severity lowered" when severity was not actually lowered
+		const nonLoweredCases: any[] = [
+			{
+				category: 'SQL Injection',
+				method: 'GET',
+				payload: 'blocked-cached',
+				status: 403,
+				blocked: true,
+				verdict: 'blocked',
+				responseTime: 10,
+				cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 60 },
+			},
+			{
+				category: 'Open Redirect',
+				method: 'GET',
+				payload: '/%2fevil.com',
+				status: 302,
+				verdict: 'passed',
+				responseTime: 10,
+				severity: 'medium',
+				severityScore: 6,
+				openRedirect: { location: '//evil.com', target: 'evil.com', via: 'location' },
+				cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 60 },
+			},
+			{
+				category: 'SQL Injection',
+				method: 'GET',
+				payload: 'mixed-bypass',
+				status: 403,
+				blocked: true,
+				verdict: 'blocked',
+				responseTime: 10,
+				severity: 'critical',
+				severityScore: 9.5,
+				userAgentBypass: {
+					bypassed: true,
+					tested: 1,
+					hits: [
+						{
+							name: 'Googlebot',
+							userAgent: 'Googlebot/2.1',
+							status: 200,
+							verdict: 'exposed',
+							cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 60 },
+						},
+					],
+				},
+				ipHeaderBypass: {
+					bypassed: true,
+					tested: 1,
+					hits: [
+						{
+							name: 'XFF',
+							headerName: 'X-Forwarded-For',
+							headerValue: '127.0.0.1',
+							status: 200,
+							verdict: 'exposed',
+						},
+					],
+				},
+			},
+		];
+		for (const item of nonLoweredCases) {
+			const nonLoweredHtml = renderReport([item], false);
+			expect(nonLoweredHtml).toContain('📦 Cache HIT');
+			expect(nonLoweredHtml).not.toContain('severity lowered');
+		}
+
+		// All-cached bypass with lowered severity (medium 5.5) SHOULD state "severity lowered"
+		const loweredBypassHtml = renderReport(
+			[
+				{
+					category: 'SQL Injection',
+					method: 'GET',
+					payload: 'all-cached-bypass',
+					status: 403,
+					blocked: true,
+					verdict: 'blocked',
+					responseTime: 10,
+					severity: 'medium',
+					severityScore: 5.5,
+					userAgentBypass: {
+						bypassed: true,
+						tested: 1,
+						hits: [
+							{
+								name: 'Googlebot',
+								userAgent: 'Googlebot/2.1',
+								status: 200,
+								verdict: 'exposed',
+								cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 60 },
+							},
+						],
+					},
+				},
+			],
+			false,
+		);
+		expect(loweredBypassHtml).toContain('📦 Cache HIT');
+		expect(loweredBypassHtml).toContain('severity lowered.');
 
 		const fpCacheHtml = renderReport(
 			[
@@ -537,6 +641,7 @@ describe('WAF Checker API', () => {
 		expect(elMap.get('inspectorCacheNotice').classList.contains('d-none')).toBe(false);
 		expect(elMap.get('inspectorCacheNotice').textContent).toContain('cf-cache-status: HIT, age 600s');
 		expect(elMap.get('inspectorCloudflareNotice').classList.contains('d-none')).toBe(false);
+		expect(elMap.get('inspectorCloudflareNotice').textContent).toContain('when hosted on Cloudflare Workers');
 		expect(elMap.get('inspectorCloudflareNotice').textContent).toContain('The command uses --http1.1 to match the scanner');
 
 		// Toggle Force --http1.1 off: curl command and CF note update immediately and persist to safeStorage
@@ -582,6 +687,32 @@ describe('WAF Checker API', () => {
 		expect(elMap.get('inspectorCurlPre').textContent).not.toContain('--http1.1');
 		expect(elMap.get('inspectorCacheNotice').classList.contains('d-none')).toBe(true);
 		expect(elMap.get('inspectorCloudflareNotice').classList.contains('d-none')).toBe(true);
+		expect(innerHtmlWrites).toBe(0);
+
+		// Response carrying Worker-injected cf-ray + server: cloudflare headers must NOT trigger CF notice when wafType is not Cloudflare
+		openRequestInspector(
+			{
+				category: 'SQL Injection',
+				method: 'GET',
+				payload: 'test',
+				status: 200,
+				verdict: 'exposed',
+				responseTime: 20,
+				wafType: 'Unknown',
+				exchange: {
+					request: { method: 'GET', url: 'https://worker-proxied.example.com/', headers: {} },
+					response: {
+						status: 200,
+						statusText: 'OK',
+						headers: { Server: 'cloudflare', 'CF-Ray': 'abc123-FRA' },
+						body: 'ok',
+					},
+				},
+			},
+			{ targetUrl: 'https://worker-proxied.example.com/', followRedirect: false },
+		);
+		expect(elMap.get('inspectorCloudflareNotice').classList.contains('d-none')).toBe(true);
+		expect(elMap.get('inspectorCloudflareNotice').textContent).toBe('');
 		expect(innerHtmlWrites).toBe(0);
 	});
 

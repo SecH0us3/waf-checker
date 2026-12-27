@@ -15,13 +15,15 @@ describe('detectCacheHit', () => {
 		});
 	});
 
-	it('detects Cloudflare STALE, REVALIDATED, and UPDATING as cache hits', () => {
-		for (const status of ['STALE', 'REVALIDATED', 'UPDATING']) {
+	it('detects Cloudflare STALE and UPDATING as cache hits, but treats REVALIDATED as non-HIT', () => {
+		for (const status of ['STALE', 'UPDATING']) {
 			expect(detectCacheHit({ 'cf-cache-status': status })).toEqual({
 				hit: true,
 				indicator: `cf-cache-status: ${status}`,
 			});
 		}
+		expect(detectCacheHit({ 'cf-cache-status': 'REVALIDATED' })).toBeUndefined();
+		expect(detectCacheHit({ 'cf-cache-status': 'REVALIDATED', age: '45' })).toBeUndefined();
 	});
 
 	it('does not treat explicit Cloudflare non-HIT statuses as hits even when Age is positive', () => {
@@ -54,6 +56,14 @@ describe('detectCacheHit', () => {
 		});
 		expect(detectCacheHit({ 'x-cache': 'Miss from cloudfront' })).toBeUndefined();
 		expect(detectCacheHit({ 'x-cache': 'Miss from cloudfront', age: '10', 'x-cache-hits': '3' })).toBeUndefined();
+		expect(detectCacheHit({ 'x-cache': 'TCP_REFRESH_HIT' })).toBeUndefined();
+		expect(detectCacheHit({ 'x-cache': 'TCP_REFRESH_HIT', age: '3' })).toBeUndefined();
+		expect(detectCacheHit({ 'x-cache': 'RefreshHit from cloudfront' })).toBeUndefined();
+		expect(detectCacheHit({ 'x-cache': 'RefreshHit from cloudfront', age: '3' })).toBeUndefined();
+		expect(detectCacheHit({ 'x-cache': 'hit-for-pass' })).toBeUndefined();
+		expect(detectCacheHit({ 'x-cache': 'HIT-FOR-MISS', age: '10' })).toBeUndefined();
+		expect(detectCacheHit({ 'x-cache': '"hit for pass"', 'x-cache-hits': '3' })).toBeUndefined();
+		expect(detectCacheHit({ 'x-cache': 'REVALIDATED', age: '5' })).toBeUndefined();
 		expect(detectCacheHit({ 'cdn-cache-status': 'HIT' })).toEqual({
 			hit: true,
 			indicator: 'cdn-cache-status: HIT',
@@ -65,6 +75,15 @@ describe('detectCacheHit', () => {
 			hit: true,
 			indicator: 'cache-status: "CDN"; hit; ttl=60',
 		});
+		expect(detectCacheHit({ 'cache-status': 'Edge; hit=?1; ttl=30' })).toEqual({
+			hit: true,
+			indicator: 'cache-status: Edge; hit=?1; ttl=30',
+		});
+		expect(detectCacheHit({ 'cache-status': 'Edge; hit=?0; fwd=uri-miss', age: '4' })).toBeUndefined();
+		expect(detectCacheHit({ 'cache-status': 'Edge; hit=?0', age: '4' })).toBeUndefined();
+		expect(detectCacheHit({ 'cache-status': 'Edge; fwd=uri-miss', age: '4' })).toBeUndefined();
+		expect(detectCacheHit({ 'cache-status': 'Edge; fwd=vary-miss', 'x-cache-hits': '3' })).toBeUndefined();
+		expect(detectCacheHit({ 'cache-status': 'Edge; fwd=stale', age: '4' })).toBeUndefined();
 		expect(detectCacheHit({ 'cache-status': '"CDN"; fwd=miss', age: '20' })).toBeUndefined();
 	});
 

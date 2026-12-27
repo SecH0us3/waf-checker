@@ -329,12 +329,42 @@ describe('formatRawHttpRequest / formatRawHttpResponse', () => {
 });
 
 describe('isCloudflareTarget', () => {
-	it('detects Cloudflare from variant headers, item headers, or wafType', () => {
+	it('detects Cloudflare strictly from wafType and ignores Worker-injected cf-ray / server headers', () => {
 		const baseItem: any = { category: 'SQL Injection', method: 'GET', payload: 'p', status: 403, responseTime: 10 };
-		expect(isCloudflareTarget(baseItem, { exchange: { response: { status: 200, headers: { 'CF-Ray': 'abc-FRA' }, body: '' } } })).toBe(true);
-		expect(isCloudflareTarget({ ...baseItem, exchange: { request: { method: 'GET', url: 'https://a.test', headers: {} }, response: { status: 403, headers: { Server: 'cloudflare' }, body: '' } } })).toBe(true);
+		expect(isCloudflareTarget({ ...baseItem, wafType: 'Cloudflare' })).toBe(true);
 		expect(isCloudflareTarget({ ...baseItem, wafType: 'Cloudflare WAF' })).toBe(true);
-		expect(isCloudflareTarget({ ...baseItem, wafType: 'AWS WAF', exchange: { request: { method: 'GET', url: 'https://a.test', headers: {} }, response: { status: 403, headers: { Server: 'nginx' }, body: '' } } })).toBe(false);
+		expect(
+			isCloudflareTarget(
+				{
+					...baseItem,
+					wafType: 'Unknown',
+					exchange: {
+						request: { method: 'GET', url: 'https://a.test', headers: {} },
+						response: { status: 403, headers: { 'CF-Ray': 'abc-FRA', Server: 'cloudflare' }, body: '' },
+					},
+				},
+				{ exchange: { response: { status: 200, headers: { 'cf-ray': 'def-FRA', server: 'cloudflare' }, body: '' } } },
+			),
+		).toBe(false);
+		expect(
+			isCloudflareTarget({
+				...baseItem,
+				wafType: 'AWS WAF',
+				exchange: {
+					request: { method: 'GET', url: 'https://a.test', headers: {} },
+					response: { status: 403, headers: { 'cf-ray': 'xyz-AMS', Server: 'cloudflare' }, body: '' },
+				},
+			}),
+		).toBe(false);
+		expect(
+			isCloudflareTarget({
+				...baseItem,
+				exchange: {
+					request: { method: 'GET', url: 'https://a.test', headers: {} },
+					response: { status: 403, headers: { 'cf-ray': 'xyz-AMS', Server: 'cloudflare' }, body: '' },
+				},
+			}),
+		).toBe(false);
 		expect(isCloudflareTarget(null, null)).toBe(false);
 	});
 });

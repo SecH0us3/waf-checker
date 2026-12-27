@@ -37,6 +37,18 @@ const SEVERITY_STYLE = {
 };
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
 
+function isCacheSeverityLowered(r, eff) {
+	if (!r || !r.severity) return false;
+	if (eff && eff.bypassed) {
+		const hits = getBypassHits(r);
+		if (hits.length === 0) return false;
+		if (!hits.every((h) => h.cacheHit && h.cacheHit.hit === true)) return false;
+		return r.severityScore === undefined || Number(r.severityScore) < 9.5;
+	}
+	if (r.openRedirect) return false;
+	return Boolean(r.cacheHit && r.cacheHit.hit === true);
+}
+
 function severityBadge(severity, score) {
 	if (!SEVERITY_STYLE[severity]) return '';
 	const title = score !== undefined ? ` title="Severity score ${Number(score).toFixed(1)} / 10"` : '';
@@ -508,7 +520,8 @@ function renderReport(results, falsePositiveMode = false) {
 		let cacheBadge = '';
 		if (!falsePositiveMode && eff.cacheHit && eff.cacheHit.hit) {
 			const agePart = eff.cacheHit.ageSeconds ? `, age ${eff.cacheHit.ageSeconds}s` : '';
-			const cacheTitle = `${eff.cacheHit.indicator}${agePart} — Served from CDN cache — request may not have reached the origin server; severity lowered.`;
+			const severityPart = isCacheSeverityLowered(r, eff) ? '; severity lowered.' : '.';
+			const cacheTitle = `${eff.cacheHit.indicator}${agePart} — Served from CDN cache — request may not have reached the origin server${severityPart}`;
 			cacheBadge = `<span class="badge ms-2 cache-hit-badge" title="${escapeHtml(cacheTitle)}">📦 Cache HIT</span>`;
 		}
 		const hasBypassOrRedirect = Boolean(uaBadge || ipBadge || hostPortBadge || redirectBadge);
@@ -4160,7 +4173,7 @@ function openRequestInspector(item, options) {
 				const httpNote = forceHttp11
 					? 'The command uses --http1.1 to match the scanner; for direct testing without Worker edge effects, use @waf-checker/cli.'
 					: 'Note: --http1.1 is disabled, so curl may negotiate HTTP/2; for direct testing without Worker edge effects, use @waf-checker/cli.';
-				cfNotice.textContent = `ℹ️ Cloudflare target scanned via Cloudflare Worker: the Web UI sends HTTP/1.1 subrequests from a Cloudflare edge IP, so a local curl may receive a different status due to TLS/JA4 fingerprint, client IP/ASN, or Worker-to-Cloudflare routing. ${httpNote}`;
+				cfNotice.textContent = `ℹ️ Cloudflare target: when hosted on Cloudflare Workers, the Web UI sends HTTP/1.1 subrequests from a Cloudflare edge IP, so a local curl may receive a different status due to TLS/JA4 fingerprint, client IP/ASN, or Worker-to-Cloudflare routing. ${httpNote}`;
 				inspectorSetVisible(cfNotice, true);
 			} else {
 				cfNotice.textContent = '';

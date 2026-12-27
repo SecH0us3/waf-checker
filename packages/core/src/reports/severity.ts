@@ -80,10 +80,10 @@ export function scoreFinding(r: AuditResultItem): FindingScore | undefined {
 	const make = (score: number, kind: FindingKind): FindingScore => ({ score, kind, severity: severityForScore(score) });
 	if (r.userAgentBypass?.bypassed || r.ipHeaderBypass?.bypassed || r.hostPortBypass?.bypassed) {
 		const bypassHits = [
-			...(r.userAgentBypass?.bypassed ? r.userAgentBypass.hits ?? [] : []),
-			...(r.ipHeaderBypass?.bypassed ? r.ipHeaderBypass.hits ?? [] : []),
-			...(r.hostPortBypass?.bypassed ? r.hostPortBypass.hits ?? [] : []),
-		];
+			...(r.userAgentBypass?.bypassed && Array.isArray(r.userAgentBypass.hits) ? r.userAgentBypass.hits : []),
+			...(r.ipHeaderBypass?.bypassed && Array.isArray(r.ipHeaderBypass.hits) ? r.ipHeaderBypass.hits : []),
+			...(r.hostPortBypass?.bypassed && Array.isArray(r.hostPortBypass.hits) ? r.hostPortBypass.hits : []),
+		].filter((h): h is NonNullable<typeof h> => Boolean(h));
 		if (bypassHits.length > 0 && bypassHits.every((h) => h.cacheHit?.hit === true)) {
 			return make(5.5, 'allow-list bypass');
 		}

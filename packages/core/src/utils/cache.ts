@@ -2,8 +2,8 @@ import type { CacheHitInfo } from '../reports/types';
 
 const MAX_CACHE_INDICATOR_LEN = 128;
 
-const CF_HIT_VALUES = new Set(['HIT', 'STALE', 'REVALIDATED', 'UPDATING']);
-const CF_NON_HIT_VALUES = new Set(['MISS', 'DYNAMIC', 'BYPASS', 'EXPIRED', 'NONE']);
+const CF_HIT_VALUES = new Set(['HIT', 'STALE', 'UPDATING']);
+const CF_NON_HIT_VALUES = new Set(['MISS', 'DYNAMIC', 'BYPASS', 'EXPIRED', 'NONE', 'REVALIDATED']);
 
 const CACHE_STATUS_HEADERS = [
 	'x-cache',
@@ -21,10 +21,10 @@ const CACHE_STATUS_HEADERS = [
 	'akamai-cache-status',
 ] as const;
 
-const CACHE_HIT_SEGMENT_RE = /^(?:tcp_(?:mem_|refresh_)?hit|hit(?:\b|$)|stale\b|revalidated\b|updating\b)/i;
-const CACHE_NON_HIT_SEGMENT_RE = /(?:^|[\s_,/-])(?:miss|bypass|pass|dynamic|expired)(?=$|[\s_,/-])/i;
-const RFC9211_HIT_RE = /(?:^|;)\s*hit(?:\s*(?:;|$|=))/i;
-const RFC9211_NON_HIT_RE = /(?:^|;)\s*fwd\s*=\s*(?:miss|bypass)\b/i;
+const CACHE_HIT_SEGMENT_RE = /^(?:tcp_(?:mem_)?hit|hit|stale|updating)(?=$|[\s,;/])/i;
+const CACHE_NON_HIT_SEGMENT_RE = /(?:^|[\s_,/-])(?:miss|bypass|pass|dynamic|expired|revalidated|refreshhit|tcp_refresh_hit)(?=$|[\s_,/-])|^hit[\s_-]+for[\s_-]+(?:pass|miss)\b/i;
+const RFC9211_HIT_RE = /(?:^|;)\s*hit(?:\s*=\s*\?1)?(?=\s*(?:;|,|$))/i;
+const RFC9211_NON_HIT_RE = /(?:^|;)\s*(?:hit\s*=\s*\?0(?=\s*(?:;|,|$))|fwd\s*=)/i;
 
 function sanitizeCacheIndicator(headerName: string, rawValue: string): string {
 	const cleanVal = String(rawValue ?? '')
@@ -98,14 +98,15 @@ export function detectCacheHit(headers?: Headers | Record<string, string> | null
 				let matchedHit = false;
 				let matchedNonHit = false;
 				for (const segment of segments) {
-					const trimmed = segment.trim();
-					if (!trimmed) continue;
-					if (CACHE_HIT_SEGMENT_RE.test(trimmed)) {
+					const normalized = segment.trim().replace(/^["']+|["']+$/g, '').trim();
+					if (!normalized) continue;
+					if (CACHE_NON_HIT_SEGMENT_RE.test(normalized)) {
+						matchedNonHit = true;
+						continue;
+					}
+					if (CACHE_HIT_SEGMENT_RE.test(normalized)) {
 						matchedHit = true;
 						break;
-					}
-					if (CACHE_NON_HIT_SEGMENT_RE.test(trimmed)) {
-						matchedNonHit = true;
 					}
 				}
 				if (matchedHit) {

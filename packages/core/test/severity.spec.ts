@@ -101,6 +101,20 @@ describe('scoreFinding', () => {
 				}),
 			),
 		).toEqual({ severity: 'critical', score: 9.5, kind: 'allow-list bypass' });
+
+		// Malformed hits (non-array or null/undefined entries) must not throw and remain critical 9.5
+		expect(
+			scoreFinding(
+				r({
+					status: 403,
+					blocked: true,
+					verdict: 'blocked',
+					userAgentBypass: { bypassed: true, tested: 1, hits: null as any },
+					ipHeaderBypass: { bypassed: true, tested: 1, hits: {} as any },
+					hostPortBypass: { bypassed: true, tested: 1, hits: [null as any, undefined as any] },
+				}),
+			),
+		).toEqual({ severity: 'critical', score: 9.5, kind: 'allow-list bypass' });
 	});
 
 	it('lowers regular exposed/passed findings by 3.0 (floor 1.0) on cache hits, leaving open redirects unchanged', () => {

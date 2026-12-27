@@ -409,11 +409,22 @@ describe('Web UI inspector.js parity with core', () => {
 			null,
 			undefined,
 			{ 'cf-cache-status': 'HIT', age: '56664' },
+			{ 'cf-cache-status': 'REVALIDATED', age: '45' },
 			new Headers({ 'cf-cache-status': 'MISS', age: '120' }),
 			{ 'x-cache': 'Hit from cloudfront' },
 			{ 'x-cache': 'MISS, TCP_MEM_HIT' },
+			{ 'x-cache': 'TCP_REFRESH_HIT', age: '3' },
+			{ 'x-cache': 'RefreshHit from cloudfront', age: '3' },
+			{ 'x-cache': 'hit-for-pass' },
+			{ 'x-cache': 'HIT-FOR-MISS', age: '10' },
+			{ 'x-cache': '"hit for pass"', 'x-cache-hits': '3' },
 			{ 'x-cache': 'Miss from cloudfront', 'x-cache-hits': '5' },
 			{ 'cache-status': '"CDN"; hit; ttl=60' },
+			{ 'cache-status': 'Edge; hit=?1; ttl=30' },
+			{ 'cache-status': 'Edge; hit=?0; fwd=uri-miss', age: '4' },
+			{ 'cache-status': 'Edge; fwd=uri-miss', age: '4' },
+			{ 'cache-status': 'Edge; fwd=vary-miss', 'x-cache-hits': '3' },
+			{ 'cache-status': 'Edge; fwd=stale', age: '4' },
 			{ 'x-cache-hits': '3' },
 			{ 'x-cache-hits': '0' },
 			{ age: '42' },
@@ -428,7 +439,7 @@ describe('Web UI inspector.js parity with core', () => {
 			[{ category: 'SQLi', method: 'GET', payload: '1', status: 403, responseTime: 1, wafType: 'Cloudflare' }, null],
 			[
 				{ category: 'SQLi', method: 'GET', payload: '1', status: 403, responseTime: 1, wafType: 'Unknown' },
-				{ exchange: { response: { status: 200, headers: { 'cf-ray': '123-AMS' }, body: '' } } },
+				{ exchange: { response: { status: 200, headers: { 'cf-ray': '123-AMS', server: 'cloudflare' }, body: '' } } },
 			],
 			[
 				{
@@ -437,7 +448,7 @@ describe('Web UI inspector.js parity with core', () => {
 					payload: '1',
 					status: 403,
 					responseTime: 1,
-					exchange: { request: { method: 'GET', url: 'https://a.test', headers: {} }, response: { status: 403, headers: { server: 'cloudflare' }, body: '' } },
+					exchange: { request: { method: 'GET', url: 'https://a.test', headers: {} }, response: { status: 403, headers: { server: 'cloudflare', 'cf-ray': '999-FRA' }, body: '' } },
 				},
 				null,
 			],
@@ -457,6 +468,8 @@ describe('Web UI inspector.js parity with core', () => {
 		for (const [item, variant] of cfCases) {
 			expect(ui.isCloudflareTarget(item, variant)).toBe(isCloudflareTarget(item, variant));
 		}
+		expect(isCloudflareTarget(cfCases[1][0], cfCases[1][1])).toBe(false);
+		expect(isCloudflareTarget(cfCases[2][0], cfCases[2][1])).toBe(false);
 
 		const cachedBypassItem: AuditResultItem = {
 			category: 'SQL Injection',

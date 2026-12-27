@@ -56,42 +56,16 @@ export interface InspectorVariant {
 	cacheHit?: CacheHitInfo;
 }
 
-function hasCloudflareHeaders(headers?: Headers | Record<string, string> | null): boolean {
-	if (!headers || typeof headers !== 'object') return false;
-	try {
-		if (typeof (headers as Headers).get === 'function') {
-			const cfRay = (headers as Headers).get('cf-ray');
-			if (cfRay && cfRay.trim().length > 0) return true;
-			const server = (headers as Headers).get('server');
-			if (server && server.toLowerCase().includes('cloudflare')) return true;
-			return false;
-		}
-		for (const key of Object.keys(headers)) {
-			const lower = key.toLowerCase();
-			const val = (headers as Record<string, unknown>)[key];
-			if (val === null || val === undefined) continue;
-			const strVal = String(val);
-			if (lower === 'cf-ray' && strVal.trim().length > 0) return true;
-			if (lower === 'server' && strVal.toLowerCase().includes('cloudflare')) return true;
-		}
-	} catch {
-		return false;
-	}
-	return false;
-}
-
 /**
- * Returns true when the scanned target appears to be fronted by Cloudflare
- * based on response headers (`cf-ray`, `server: cloudflare`) or detected `wafType`.
+ * Returns true when the scanned target was detected as Cloudflare via `wafType`.
+ * Does not inspect `cf-ray` or `server: cloudflare` headers because Cloudflare
+ * Workers' `fetch()` injects those headers on responses from non-Cloudflare origins.
  */
 export function isCloudflareTarget(
 	item?: AuditResultItem | null,
-	variant?: InspectorVariant | { exchange?: { response?: HttpResponseSnapshot | null } } | null,
+	_variant?: InspectorVariant | { exchange?: { response?: HttpResponseSnapshot | null } } | null,
 ): boolean {
-	if (hasCloudflareHeaders(variant?.exchange?.response?.headers)) return true;
-	if (hasCloudflareHeaders(item?.exchange?.response?.headers)) return true;
-	if (String(item?.wafType || '').toLowerCase().includes('cloudflare')) return true;
-	return false;
+	return String(item?.wafType || '').toLowerCase().includes('cloudflare');
 }
 
 /**

@@ -33,8 +33,8 @@ var INSPECTOR_SET_COOKIE_ATTR_NAMES = new Set(['path', 'domain', 'expires', 'max
 var INSPECTOR_MIN_SECRET_SCRUB_LENGTH = 4;
 
 var INSPECTOR_MAX_CACHE_INDICATOR_LEN = 128;
-var INSPECTOR_CF_HIT_VALUES = new Set(['HIT', 'STALE', 'REVALIDATED', 'UPDATING']);
-var INSPECTOR_CF_NON_HIT_VALUES = new Set(['MISS', 'DYNAMIC', 'BYPASS', 'EXPIRED', 'NONE']);
+var INSPECTOR_CF_HIT_VALUES = new Set(['HIT', 'STALE', 'UPDATING']);
+var INSPECTOR_CF_NON_HIT_VALUES = new Set(['MISS', 'DYNAMIC', 'BYPASS', 'EXPIRED', 'NONE', 'REVALIDATED']);
 var INSPECTOR_CACHE_STATUS_HEADERS = [
 	'x-cache',
 	'x-cdn-cache-status',
@@ -50,10 +50,10 @@ var INSPECTOR_CACHE_STATUS_HEADERS = [
 	'cloudfront-cache-status',
 	'akamai-cache-status',
 ];
-var INSPECTOR_CACHE_HIT_SEGMENT_RE = /^(?:tcp_(?:mem_|refresh_)?hit|hit(?:\b|$)|stale\b|revalidated\b|updating\b)/i;
-var INSPECTOR_CACHE_NON_HIT_SEGMENT_RE = /(?:^|[\s_,/-])(?:miss|bypass|pass|dynamic|expired)(?=$|[\s_,/-])/i;
-var INSPECTOR_RFC9211_HIT_RE = /(?:^|;)\s*hit(?:\s*(?:;|$|=))/i;
-var INSPECTOR_RFC9211_NON_HIT_RE = /(?:^|;)\s*fwd\s*=\s*(?:miss|bypass)\b/i;
+var INSPECTOR_CACHE_HIT_SEGMENT_RE = /^(?:tcp_(?:mem_)?hit|hit|stale|updating)(?=$|[\s,;/])/i;
+var INSPECTOR_CACHE_NON_HIT_SEGMENT_RE = /(?:^|[\s_,/-])(?:miss|bypass|pass|dynamic|expired|revalidated|refreshhit|tcp_refresh_hit)(?=$|[\s_,/-])|^hit[\s_-]+for[\s_-]+(?:pass|miss)\b/i;
+var INSPECTOR_RFC9211_HIT_RE = /(?:^|;)\s*hit(?:\s*=\s*\?1)?(?=\s*(?:;|,|$))/i;
+var INSPECTOR_RFC9211_NON_HIT_RE = /(?:^|;)\s*(?:hit\s*=\s*\?0(?=\s*(?:;|,|$))|fwd\s*=)/i;
 
 function inspectorSanitizeCacheIndicator(headerName, rawValue) {
 	var cleanVal = String(rawValue == null ? '' : rawValue)
@@ -128,14 +128,15 @@ function detectCacheHit(headers) {
 				var matchedHit = false;
 				var matchedNonHit = false;
 				for (var j = 0; j < segments.length; j++) {
-					var trimmed = segments[j].trim();
-					if (!trimmed) continue;
-					if (INSPECTOR_CACHE_HIT_SEGMENT_RE.test(trimmed)) {
+					var normalized = segments[j].trim().replace(/^["']+|["']+$/g, '').trim();
+					if (!normalized) continue;
+					if (INSPECTOR_CACHE_NON_HIT_SEGMENT_RE.test(normalized)) {
+						matchedNonHit = true;
+						continue;
+					}
+					if (INSPECTOR_CACHE_HIT_SEGMENT_RE.test(normalized)) {
 						matchedHit = true;
 						break;
-					}
-					if (INSPECTOR_CACHE_NON_HIT_SEGMENT_RE.test(trimmed)) {
-						matchedNonHit = true;
 					}
 				}
 				if (matchedHit) {
@@ -185,39 +186,8 @@ function detectCacheHit(headers) {
 	}
 }
 
-function inspectorHasCloudflareHeaders(headers) {
-	if (!headers || typeof headers !== 'object') return false;
-	try {
-		if (typeof headers.get === 'function') {
-			var cfRay = headers.get('cf-ray');
-			if (cfRay && cfRay.trim().length > 0) return true;
-			var server = headers.get('server');
-			if (server && server.toLowerCase().indexOf('cloudflare') !== -1) return true;
-			return false;
-		}
-		var keys = Object.keys(headers);
-		for (var i = 0; i < keys.length; i++) {
-			var key = keys[i];
-			var lower = key.toLowerCase();
-			var val = headers[key];
-			if (val === null || val === undefined) continue;
-			var strVal = String(val);
-			if (lower === 'cf-ray' && strVal.trim().length > 0) return true;
-			if (lower === 'server' && strVal.toLowerCase().indexOf('cloudflare') !== -1) return true;
-		}
-	} catch (_e) {
-		return false;
-	}
-	return false;
-}
-
-function isCloudflareTarget(item, variant) {
-	var variantHeaders = variant && variant.exchange && variant.exchange.response && variant.exchange.response.headers;
-	if (inspectorHasCloudflareHeaders(variantHeaders)) return true;
-	var itemHeaders = item && item.exchange && item.exchange.response && item.exchange.response.headers;
-	if (inspectorHasCloudflareHeaders(itemHeaders)) return true;
-	if (String((item && item.wafType) || '').toLowerCase().indexOf('cloudflare') !== -1) return true;
-	return false;
+function isCloudflareTarget(item, _variant) {
+	return String((item && item.wafType) || '').toLowerCase().indexOf('cloudflare') !== -1;
 }
 
 function inspectorIsSensitiveFieldName(name) {
