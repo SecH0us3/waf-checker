@@ -96,9 +96,18 @@ function shellQuote(value) {
 }
 
 function inspectorExtractPathAndQuery(urlStr) {
-	var match = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*(.*)$/i.exec(urlStr);
-	if (!match) return urlStr;
-	var rest = match[1];
+	var schemeEnd = urlStr.indexOf('://');
+	if (schemeEnd <= 0 || !/^[a-z][a-z0-9+.-]*$/i.test(urlStr.slice(0, schemeEnd))) {
+		return urlStr;
+	}
+	var afterScheme = schemeEnd + 3;
+	var pathStart = urlStr.length;
+	var seps = ['/', '?', '#'];
+	for (var i = 0; i < seps.length; i++) {
+		var idx = urlStr.indexOf(seps[i], afterScheme);
+		if (idx !== -1 && idx < pathStart) pathStart = idx;
+	}
+	var rest = urlStr.slice(pathStart);
 	var hashIdx = rest.indexOf('#');
 	return hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
 }
@@ -111,12 +120,27 @@ function inspectorNeedsPathAsIs(urlStr) {
 }
 
 function inspectorStripDefaultPortFromUrl(urlStr) {
-	var match = /^((?:https?):\/\/)([^/?#]*)(.*)$/is.exec(urlStr);
-	if (!match) return urlStr;
-	var scheme = match[1];
-	var authority = match[2];
-	var rest = match[3];
-	var defaultPort = scheme.toLowerCase() === 'https://' ? '443' : '80';
+	var lower = urlStr.toLowerCase();
+	var schemeLen = 0;
+	var defaultPort = '';
+	if (lower.startsWith('https://')) {
+		schemeLen = 8;
+		defaultPort = '443';
+	} else if (lower.startsWith('http://')) {
+		schemeLen = 7;
+		defaultPort = '80';
+	} else {
+		return urlStr;
+	}
+	var authEnd = urlStr.length;
+	var seps = ['/', '?', '#'];
+	for (var i = 0; i < seps.length; i++) {
+		var idx = urlStr.indexOf(seps[i], schemeLen);
+		if (idx !== -1 && idx < authEnd) authEnd = idx;
+	}
+	var scheme = urlStr.slice(0, schemeLen);
+	var authority = urlStr.slice(schemeLen, authEnd);
+	var rest = urlStr.slice(authEnd);
 	var atIdx = authority.lastIndexOf('@');
 	var userinfo = atIdx >= 0 ? authority.slice(0, atIdx + 1) : '';
 	var hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;

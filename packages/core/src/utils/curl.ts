@@ -72,9 +72,17 @@ export function shellQuote(value: string): string {
 }
 
 function extractPathAndQuery(urlStr: string): string {
-	const match = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*(.*)$/i.exec(urlStr);
-	if (!match) return urlStr;
-	const rest = match[1];
+	const schemeEnd = urlStr.indexOf('://');
+	if (schemeEnd <= 0 || !/^[a-z][a-z0-9+.-]*$/i.test(urlStr.slice(0, schemeEnd))) {
+		return urlStr;
+	}
+	const afterScheme = schemeEnd + 3;
+	let pathStart = urlStr.length;
+	for (const sep of ['/', '?', '#']) {
+		const idx = urlStr.indexOf(sep, afterScheme);
+		if (idx !== -1 && idx < pathStart) pathStart = idx;
+	}
+	const rest = urlStr.slice(pathStart);
 	const hashIdx = rest.indexOf('#');
 	return hashIdx >= 0 ? rest.slice(0, hashIdx) : rest;
 }
@@ -87,12 +95,26 @@ function needsPathAsIs(urlStr: string): boolean {
 }
 
 function stripDefaultPortFromUrl(urlStr: string): string {
-	const match = /^((?:https?):\/\/)([^/?#]*)(.*)$/is.exec(urlStr);
-	if (!match) return urlStr;
-	const scheme = match[1];
-	const authority = match[2];
-	const rest = match[3];
-	const defaultPort = scheme.toLowerCase() === 'https://' ? '443' : '80';
+	const lower = urlStr.toLowerCase();
+	let schemeLen = 0;
+	let defaultPort = '';
+	if (lower.startsWith('https://')) {
+		schemeLen = 8;
+		defaultPort = '443';
+	} else if (lower.startsWith('http://')) {
+		schemeLen = 7;
+		defaultPort = '80';
+	} else {
+		return urlStr;
+	}
+	let authEnd = urlStr.length;
+	for (const sep of ['/', '?', '#']) {
+		const idx = urlStr.indexOf(sep, schemeLen);
+		if (idx !== -1 && idx < authEnd) authEnd = idx;
+	}
+	const scheme = urlStr.slice(0, schemeLen);
+	const authority = urlStr.slice(schemeLen, authEnd);
+	const rest = urlStr.slice(authEnd);
 	const atIdx = authority.lastIndexOf('@');
 	const userinfo = atIdx >= 0 ? authority.slice(0, atIdx + 1) : '';
 	const hostPort = atIdx >= 0 ? authority.slice(atIdx + 1) : authority;
