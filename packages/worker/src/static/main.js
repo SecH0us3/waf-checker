@@ -39,11 +39,9 @@ const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
 
 function isCacheSeverityLowered(r, eff) {
 	if (!r || !r.severity) return false;
-	if (eff && eff.bypassed) {
-		const hits = getBypassHits(r);
-		if (hits.length === 0) return false;
-		if (!hits.every((h) => h.cacheHit && h.cacheHit.hit === true)) return false;
-		return r.severityScore === undefined || Number(r.severityScore) < 9.5;
+	if (eff && eff.bypassed) return false;
+	if ((r.userAgentBypass && r.userAgentBypass.bypassed) || (r.ipHeaderBypass && r.ipHeaderBypass.bypassed) || (r.hostPortBypass && r.hostPortBypass.bypassed)) {
+		return false;
 	}
 	if (r.openRedirect) return false;
 	return Boolean(r.cacheHit && r.cacheHit.hit === true);

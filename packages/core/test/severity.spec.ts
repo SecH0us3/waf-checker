@@ -65,7 +65,7 @@ describe('scoreFinding', () => {
 		expect(severityForScore(3.9)).toBe('low');
 	});
 
-	it('lowers allow-list bypass severity to medium (5.5) only when every hit is cached', () => {
+	it('keeps allow-list bypass severity critical (9.5) even when all bypass hits are cached', () => {
 		const cached = { hit: true as const, indicator: 'cf-cache-status: HIT', ageSeconds: 120 };
 		expect(
 			scoreFinding(
@@ -80,7 +80,7 @@ describe('scoreFinding', () => {
 					},
 				}),
 			),
-		).toEqual({ severity: 'medium', score: 5.5, kind: 'allow-list bypass' });
+		).toEqual({ severity: 'critical', score: 9.5, kind: 'allow-list bypass' });
 
 		expect(
 			scoreFinding(
@@ -97,6 +97,21 @@ describe('scoreFinding', () => {
 						bypassed: true,
 						tested: 1,
 						hits: [{ name: 'XFF', headerName: 'X-Forwarded-For', headerValue: '127.0.0.1', status: 200, verdict: 'exposed' }],
+					},
+				}),
+			),
+		).toEqual({ severity: 'critical', score: 9.5, kind: 'allow-list bypass' });
+
+		expect(
+			scoreFinding(
+				r({
+					status: 403,
+					blocked: true,
+					verdict: 'blocked',
+					hostPortBypass: {
+						bypassed: true,
+						tested: 1,
+						hits: [{ host: 'example.com:443', status: 200, verdict: 'exposed', cacheHit: cached }],
 					},
 				}),
 			),

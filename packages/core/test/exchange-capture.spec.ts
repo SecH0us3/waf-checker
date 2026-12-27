@@ -642,7 +642,7 @@ describe('HTTP exchange capture', () => {
 			indicator: 'cdn-cache-status: HIT',
 			ageSeconds: 12,
 		});
-		expect(item.severity).toBe('medium');
-		expect(item.severityScore).toBe(5.5);
+		expect(item.severity).toBe('critical');
+		expect(item.severityScore).toBe(9.5);
 	});
 });

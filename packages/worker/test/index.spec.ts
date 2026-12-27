@@ -346,8 +346,8 @@ describe('WAF Checker API', () => {
 			expect(nonLoweredHtml).not.toContain('severity lowered');
 		}
 
-		// All-cached bypass with lowered severity (medium 5.5) SHOULD state "severity lowered"
-		const loweredBypassHtml = renderReport(
+		// All-cached allow-list bypass stays critical (9.5), so tooltip must NOT say "severity lowered"
+		const cachedBypassHtml = renderReport(
 			[
 				{
 					category: 'SQL Injection',
@@ -357,8 +357,8 @@ describe('WAF Checker API', () => {
 					blocked: true,
 					verdict: 'blocked',
 					responseTime: 10,
-					severity: 'medium',
-					severityScore: 5.5,
+					severity: 'critical',
+					severityScore: 9.5,
 					userAgentBypass: {
 						bypassed: true,
 						tested: 1,
@@ -376,8 +376,8 @@ describe('WAF Checker API', () => {
 			],
 			false,
 		);
-		expect(loweredBypassHtml).toContain('📦 Cache HIT');
-		expect(loweredBypassHtml).toContain('severity lowered.');
+		expect(cachedBypassHtml).toContain('📦 Cache HIT');
+		expect(cachedBypassHtml).not.toContain('severity lowered');
 
 		const fpCacheHtml = renderReport(
 			[
