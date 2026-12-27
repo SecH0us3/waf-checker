@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import {
 	shellQuote,
 	buildCurlCommand,
+	isCloudflareTarget,
 	formatRawHttpRequest,
 	formatRawHttpResponse,
 	getBypassHits,
@@ -14,6 +15,7 @@ import {
 	buildFallbackExchange,
 	buildInspectorVariants,
 } from '../src/utils/curl';
+import { detectCacheHit } from '../src/utils/cache';
 import { AuditResultItem } from '../src/reports/types';
 import {
 	isSensitiveFieldName,
@@ -29,7 +31,7 @@ import {
  * browser code. Run both on identical inputs so the two cannot drift apart.
  */
 const source = readFileSync(fileURLToPath(new URL('../../worker/src/static/inspector.js', import.meta.url)), 'utf8');
-const ui: any = vm.createContext({ URL, URLSearchParams });
+const ui: any = vm.createContext({ URL, URLSearchParams, Headers });
 vm.runInContext(source, ui);
 const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
@@ -96,7 +98,11 @@ describe('Web UI inspector.js parity with core', () => {
 		];
 		for (const ex of exchanges) {
 			for (const followRedirect of [false, true]) {
-				expect(ui.buildCurlCommand(ex, { followRedirect })).toBe(buildCurlCommand(ex, { followRedirect }));
+				for (const forceHttp11 of [undefined, true, false]) {
+					expect(ui.buildCurlCommand(ex, { followRedirect, forceHttp11 })).toBe(
+						buildCurlCommand(ex, { followRedirect, forceHttp11 }),
+					);
+				}
 			}
 			expect(ui.formatRawHttpRequest(ex.request)).toBe(formatRawHttpRequest(ex.request));
 			expect(ui.formatRawHttpResponse(ex.response)).toBe(formatRawHttpResponse(ex.response));
@@ -396,5 +402,113 @@ describe('Web UI inspector.js parity with core', () => {
 			expect(coreFb.request.url).toContain(payload);
 			expect(coreFb.request.url).toContain('%5BREDACTED%5D');
 		}
+	});
+
+	it('matches detectCacheHit, isCloudflareTarget, and cacheHit propagation across bypass helpers', () => {
+		const headerSamples: any[] = [
+			null,
+			undefined,
+			{ 'cf-cache-status': 'HIT', age: '56664' },
+			{ 'cf-cache-status': 'REVALIDATED', age: '45' },
+			new Headers({ 'cf-cache-status': 'MISS', age: '120' }),
+			{ 'x-cache': 'Hit from cloudfront' },
+			{ 'x-cache': 'MISS, TCP_MEM_HIT' },
+			{ 'x-cache': 'TCP_REFRESH_HIT', age: '3' },
+			{ 'x-cache': 'RefreshHit from cloudfront', age: '3' },
+			{ 'x-cache': 'hit-for-pass' },
+			{ 'x-cache': 'HIT-FOR-MISS', age: '10' },
+			{ 'x-cache': '"hit for pass"', 'x-cache-hits': '3' },
+			{ 'x-cache': 'Miss from cloudfront', 'x-cache-hits': '5' },
+			{ 'cache-status': '"CDN"; hit; ttl=60' },
+			{ 'cache-status': 'Edge; hit=?1; ttl=30' },
+			{ 'cache-status': 'Edge; hit=?0; fwd=uri-miss', age: '4' },
+			{ 'cache-status': 'Edge; fwd=uri-miss', age: '4' },
+			{ 'cache-status': 'Edge; fwd=vary-miss', 'x-cache-hits': '3' },
+			{ 'cache-status': 'Edge; fwd=stale', age: '4' },
+			{ 'x-cache-hits': '3' },
+			{ 'x-cache-hits': '0' },
+			{ age: '42' },
+			{ age: '0' },
+			{ 'x-cache': 'HIT\r\n' + 'x'.repeat(200) },
+		];
+		for (const sample of headerSamples) {
+			expect(plain(ui.detectCacheHit(sample) ?? null)).toEqual(plain(detectCacheHit(sample) ?? null));
+		}
+
+		const cfCases: Array<[any, any]> = [
+			[{ category: 'SQLi', method: 'GET', payload: '1', status: 403, responseTime: 1, wafType: 'Cloudflare' }, null],
+			[
+				{ category: 'SQLi', method: 'GET', payload: '1', status: 403, responseTime: 1, wafType: 'Unknown' },
+				{ exchange: { response: { status: 200, headers: { 'cf-ray': '123-AMS', server: 'cloudflare' }, body: '' } } },
+			],
+			[
+				{
+					category: 'SQLi',
+					method: 'GET',
+					payload: '1',
+					status: 403,
+					responseTime: 1,
+					exchange: { request: { method: 'GET', url: 'https://a.test', headers: {} }, response: { status: 403, headers: { server: 'cloudflare', 'cf-ray': '999-FRA' }, body: '' } },
+				},
+				null,
+			],
+			[
+				{
+					category: 'SQLi',
+					method: 'GET',
+					payload: '1',
+					status: 403,
+					responseTime: 1,
+					wafType: 'AWS WAF',
+					exchange: { request: { method: 'GET', url: 'https://a.test', headers: {} }, response: { status: 403, headers: { server: 'nginx' }, body: '' } },
+				},
+				{ exchange: { response: { status: 200, headers: { server: 'nginx' }, body: '' } } },
+			],
+		];
+		for (const [item, variant] of cfCases) {
+			expect(ui.isCloudflareTarget(item, variant)).toBe(isCloudflareTarget(item, variant));
+		}
+		expect(isCloudflareTarget(cfCases[1][0], cfCases[1][1])).toBe(false);
+		expect(isCloudflareTarget(cfCases[2][0], cfCases[2][1])).toBe(false);
+
+		const cachedBypassItem: AuditResultItem = {
+			category: 'SQL Injection',
+			method: 'GET',
+			payload: 'p',
+			status: 403,
+			responseTime: 12,
+			exchange: {
+				request: { method: 'GET', url: 'https://example.com', headers: {} },
+				response: { status: 403, headers: { 'cf-cache-status': 'MISS' }, body: 'blocked' },
+			},
+			userAgentBypass: {
+				bypassed: true,
+				tested: 1,
+				hits: [
+					{
+						name: 'Googlebot',
+						userAgent: 'Googlebot/2.1',
+						status: 200,
+						verdict: 'exposed',
+						exchange: {
+							request: { method: 'GET', url: 'https://example.com', headers: { 'User-Agent': 'Googlebot/2.1' } },
+							response: { status: 200, headers: { 'cf-cache-status': 'HIT', age: '300' }, body: 'cached' },
+						},
+					},
+				],
+			},
+		};
+		expect(plain(ui.getBypassHits(cachedBypassItem))).toEqual(plain(getBypassHits(cachedBypassItem)));
+		expect(plain(ui.getEffectiveDisplayStatus(cachedBypassItem, false))).toEqual(
+			plain(getEffectiveDisplayStatus(cachedBypassItem, false)),
+		);
+		expect(plain(ui.buildInspectorVariants(cachedBypassItem, { targetUrl: 'https://example.com', falsePositiveMode: false }))).toEqual(
+			plain(buildInspectorVariants(cachedBypassItem, { targetUrl: 'https://example.com', falsePositiveMode: false })),
+		);
+		expect(getEffectiveDisplayStatus(cachedBypassItem, false).cacheHit).toEqual({
+			hit: true,
+			indicator: 'cf-cache-status: HIT',
+			ageSeconds: 300,
+		});
 	});
 });

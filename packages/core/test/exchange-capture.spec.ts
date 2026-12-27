@@ -559,4 +559,90 @@ describe('HTTP exchange capture', () => {
 		expect(jsonCurl).toContain(payload);
 		expect(jsonCurl).not.toContain('demo-json-api-k');
 	});
+
+	it('populates cacheHit on primary result and bypass hits even when includeExchange is false', async () => {
+		const mockFetch = vi.fn().mockImplementation(async (_url: string, options: any) => {
+			const ua = readHeader(options, 'User-Agent');
+			const xff = readHeader(options, 'X-Forwarded-For');
+			const host = readHeader(options, 'Host');
+			if (ua && /Googlebot/i.test(ua)) {
+				return {
+					status: 200,
+					statusText: 'OK',
+					headers: new Headers({ 'cf-cache-status': 'HIT', age: '500' }),
+					text: async () => 'ua-cached',
+				};
+			}
+			if (xff === '127.0.0.1') {
+				return {
+					status: 200,
+					statusText: 'OK',
+					headers: new Headers({ 'x-cache': 'Hit from cloudfront' }),
+					text: async () => 'ip-cached',
+				};
+			}
+			if (host === 'example.com:443') {
+				return {
+					status: 200,
+					statusText: 'OK',
+					headers: new Headers({ 'cdn-cache-status': 'HIT', age: '12' }),
+					text: async () => 'host-cached',
+				};
+			}
+			return {
+				status: 403,
+				statusText: 'Forbidden',
+				headers: new Headers({ 'cf-cache-status': 'HIT', age: '100' }),
+				text: async () => 'blocked-cached',
+			};
+		});
+
+		const env = await handleApiCheckWithEnvelope(
+			'https://example.com/api',
+			0,
+			['GET'],
+			['SQL Injection'],
+			undefined,
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+			undefined,
+			undefined,
+			{
+				fetch: mockFetch as any,
+				quiet: true,
+				pageSize: 1,
+				spoofUserAgents: true,
+				spoofIpHeaders: true,
+				testHostPortBypass: true,
+				includeExchange: false,
+			},
+		);
+
+		expect(env.results).toHaveLength(1);
+		const item = env.results[0];
+		expect('exchange' in item).toBe(false);
+		expect(item.cacheHit).toEqual({ hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 100 });
+		expect(item.userAgentBypass?.hits[0].cacheHit).toEqual({
+			hit: true,
+			indicator: 'cf-cache-status: HIT',
+			ageSeconds: 500,
+		});
+		expect(item.ipHeaderBypass?.hits[0].cacheHit).toEqual({
+			hit: true,
+			indicator: 'x-cache: Hit from cloudfront',
+		});
+		expect(item.hostPortBypass?.hits[0].cacheHit).toEqual({
+			hit: true,
+			indicator: 'cdn-cache-status: HIT',
+			ageSeconds: 12,
+		});
+		expect(item.severity).toBe('critical');
+		expect(item.severityScore).toBe(9.5);
+	});
 });

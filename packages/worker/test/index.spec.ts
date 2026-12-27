@@ -253,6 +253,146 @@ describe('WAF Checker API', () => {
 		expect(uaRowMatch![0]).not.toContain(`role='button'`);
 		expect(uaRowMatch![0]).toContain('inspect-row-btn');
 		expect(uaRowMatch![0]).toContain('data-inspect-index="2"');
+
+		// Cache HIT badge is shown in normal mode with escaped indicator, and hidden in falsePositiveMode
+		const hostileCacheIndicator = 'cf-cache-status: HIT" onmouseover="alert(1)';
+		const cacheHtml = renderReport(
+			[
+				{
+					category: 'SQL Injection',
+					method: 'GET',
+					payload: 'union select',
+					status: 200,
+					responseTime: 15,
+					severity: 'medium',
+					severityScore: 5.5,
+					cacheHit: { hit: true, indicator: hostileCacheIndicator, ageSeconds: 321 },
+				},
+			],
+			false,
+		);
+		expect(cacheHtml).toContain('📦 Cache HIT');
+		expect(cacheHtml).toContain('cache-hit-badge');
+		expect(cacheHtml).toContain('age 321s');
+		expect(cacheHtml).toContain('severity lowered.');
+		expect(cacheHtml).toContain('&quot; onmouseover=&quot;alert(1)');
+		expect(cacheHtml).not.toContain('onmouseover="alert(1)"');
+
+		// Tooltip must NOT claim "severity lowered" when severity was not actually lowered
+		const nonLoweredCases: any[] = [
+			{
+				category: 'SQL Injection',
+				method: 'GET',
+				payload: 'blocked-cached',
+				status: 403,
+				blocked: true,
+				verdict: 'blocked',
+				responseTime: 10,
+				cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 60 },
+			},
+			{
+				category: 'Open Redirect',
+				method: 'GET',
+				payload: '/%2fevil.com',
+				status: 302,
+				verdict: 'passed',
+				responseTime: 10,
+				severity: 'medium',
+				severityScore: 6,
+				openRedirect: { location: '//evil.com', target: 'evil.com', via: 'location' },
+				cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 60 },
+			},
+			{
+				category: 'SQL Injection',
+				method: 'GET',
+				payload: 'mixed-bypass',
+				status: 403,
+				blocked: true,
+				verdict: 'blocked',
+				responseTime: 10,
+				severity: 'critical',
+				severityScore: 9.5,
+				userAgentBypass: {
+					bypassed: true,
+					tested: 1,
+					hits: [
+						{
+							name: 'Googlebot',
+							userAgent: 'Googlebot/2.1',
+							status: 200,
+							verdict: 'exposed',
+							cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 60 },
+						},
+					],
+				},
+				ipHeaderBypass: {
+					bypassed: true,
+					tested: 1,
+					hits: [
+						{
+							name: 'XFF',
+							headerName: 'X-Forwarded-For',
+							headerValue: '127.0.0.1',
+							status: 200,
+							verdict: 'exposed',
+						},
+					],
+				},
+			},
+		];
+		for (const item of nonLoweredCases) {
+			const nonLoweredHtml = renderReport([item], false);
+			expect(nonLoweredHtml).toContain('📦 Cache HIT');
+			expect(nonLoweredHtml).not.toContain('severity lowered');
+		}
+
+		// All-cached allow-list bypass stays critical (9.5), so tooltip must NOT say "severity lowered"
+		const cachedBypassHtml = renderReport(
+			[
+				{
+					category: 'SQL Injection',
+					method: 'GET',
+					payload: 'all-cached-bypass',
+					status: 403,
+					blocked: true,
+					verdict: 'blocked',
+					responseTime: 10,
+					severity: 'critical',
+					severityScore: 9.5,
+					userAgentBypass: {
+						bypassed: true,
+						tested: 1,
+						hits: [
+							{
+								name: 'Googlebot',
+								userAgent: 'Googlebot/2.1',
+								status: 200,
+								verdict: 'exposed',
+								cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 60 },
+							},
+						],
+					},
+				},
+			],
+			false,
+		);
+		expect(cachedBypassHtml).toContain('📦 Cache HIT');
+		expect(cachedBypassHtml).not.toContain('severity lowered');
+
+		const fpCacheHtml = renderReport(
+			[
+				{
+					category: 'SQL Injection',
+					method: 'GET',
+					payload: 'union select',
+					status: 200,
+					responseTime: 15,
+					cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 321 },
+				},
+			],
+			true,
+		);
+		expect(fpCacheHtml).not.toContain('📦 Cache HIT');
 	});
 
 	it('exportAsJSON strips exchange snapshots without mutating session.results', async () => {
@@ -345,9 +485,29 @@ describe('WAF Checker API', () => {
 
 		let innerHtmlWrites = 0;
 		const makeEl = (id = '') => {
+			const classes = new Set<string>();
 			const el: any = {
 				id,
-				className: '',
+				checked: true,
+				onchange: null,
+				get className() { return Array.from(classes).join(' '); },
+				set className(v: string) {
+					classes.clear();
+					for (const c of String(v || '').split(/\s+/)) {
+						if (c) classes.add(c);
+					}
+				},
+				classList: {
+					add: (c: string) => classes.add(c),
+					remove: (c: string) => classes.delete(c),
+					contains: (c: string) => classes.has(c),
+					toggle: (c: string, force?: boolean) => {
+						const next = force !== undefined ? Boolean(force) : !classes.has(c);
+						if (next) classes.add(c);
+						else classes.delete(c);
+						return next;
+					},
+				},
 				style: {},
 				attributes: {} as Record<string, string>,
 				children: [] as any[],
@@ -377,10 +537,13 @@ describe('WAF Checker API', () => {
 			'inspectorMeta',
 			'inspectorVariantWrap',
 			'inspectorVariants',
+			'inspectorCacheNotice',
+			'inspectorForceHttp11',
 			'inspectorCopyCurlBtn',
 			'inspectorCurlPre',
 			'inspectorRedactedNote',
 			'inspectorTruncatedNote',
+			'inspectorCloudflareNotice',
 			'inspectorCopyReqBtn',
 			'inspectorReqNote',
 			'inspectorRequestPre',
@@ -389,6 +552,14 @@ describe('WAF Checker API', () => {
 			'inspectorResponsePre',
 		];
 		const elMap = new Map<string, any>(ids.map((id) => [id, makeEl(id)]));
+		elMap.get('inspectorCacheNotice').classList.add('d-none');
+		elMap.get('inspectorCloudflareNotice').classList.add('d-none');
+		const storage = new Map<string, string>();
+		const localStorageMock = {
+			getItem: (k: string) => (storage.has(k) ? storage.get(k)! : null),
+			setItem: (k: string, v: string) => { storage.set(k, String(v)); },
+			removeItem: (k: string) => { storage.delete(k); },
+		};
 		let shown = false;
 		const bootstrapMock = {
 			Modal: {
@@ -402,8 +573,15 @@ describe('WAF Checker API', () => {
 			createElement: (tag: string) => makeEl(tag),
 			readyState: 'loading',
 		};
-		const fn = new Function('window', 'document', 'bootstrap', 'setTimeout', inspCode + '\n' + mainCode + '\nreturn openRequestInspector;');
-		const openRequestInspector = fn({}, docMock, bootstrapMock, (f: Function) => f());
+		const fn = new Function(
+			'window',
+			'document',
+			'bootstrap',
+			'localStorage',
+			'setTimeout',
+			inspCode + '\n' + mainCode + '\nreturn openRequestInspector;',
+		);
+		const openRequestInspector = fn({}, docMock, bootstrapMock, localStorageMock, (f: Function) => f());
 
 		const xssBody = '<script>alert(1)</script><img src=x onerror=alert(2)>';
 		openRequestInspector(
@@ -414,9 +592,10 @@ describe('WAF Checker API', () => {
 				status: 403,
 				verdict: 'blocked',
 				responseTime: 30,
+				wafType: 'Cloudflare',
 				exchange: {
 					request: { method: 'GET', url: 'https://example.com/q?test=1', headers: { Authorization: '[REDACTED]' } },
-					response: { status: 403, statusText: 'Forbidden', headers: { 'X-Resp': 'blocked' }, body: 'blocked-body' },
+					response: { status: 403, statusText: 'Forbidden', headers: { 'X-Resp': 'blocked', 'cf-ray': '111-FRA' }, body: 'blocked-body' },
 				},
 				userAgentBypass: {
 					bypassed: true,
@@ -427,6 +606,7 @@ describe('WAF Checker API', () => {
 							userAgent: 'Googlebot/2.1',
 							status: 200,
 							verdict: 'exposed',
+							cacheHit: { hit: true, indicator: 'cf-cache-status: HIT', ageSeconds: 600 },
 							exchange: {
 								request: {
 									method: 'GET',
@@ -438,7 +618,7 @@ describe('WAF Checker API', () => {
 								response: {
 									status: 200,
 									statusText: 'OK',
-									headers: { 'X-Echo': xssBody },
+									headers: { 'X-Echo': xssBody, 'cf-cache-status': 'HIT', age: '600', 'cf-ray': '222-FRA' },
 									body: xssBody,
 								},
 							},
@@ -452,14 +632,29 @@ describe('WAF Checker API', () => {
 		expect(shown).toBe(true);
 		expect(innerHtmlWrites).toBe(0);
 		expect(elMap.get('inspectorStatusBadge').textContent).toBe('403 → 200 (BYPASS)');
-		expect(elMap.get('inspectorCurlPre').textContent).toContain('curl -i -g');
+		expect(elMap.get('inspectorCurlPre').textContent).toContain('curl --http1.1 -i -g');
 		expect(elMap.get('inspectorCurlPre').textContent).toContain(`-H 'User-Agent: Googlebot/2.1'`);
 		expect(elMap.get('inspectorResponsePre').textContent).toContain(xssBody);
 		expect(elMap.get('inspectorRedactedNote').style.display).toBe('');
 		expect(elMap.get('inspectorTruncatedNote').style.display).toBe('');
 		expect(elMap.get('inspectorTruncatedNote').textContent).toContain('headers and body were truncated');
+		expect(elMap.get('inspectorCacheNotice').classList.contains('d-none')).toBe(false);
+		expect(elMap.get('inspectorCacheNotice').textContent).toContain('cf-cache-status: HIT, age 600s');
+		expect(elMap.get('inspectorCloudflareNotice').classList.contains('d-none')).toBe(false);
+		expect(elMap.get('inspectorCloudflareNotice').textContent).toContain('when hosted on Cloudflare Workers');
+		expect(elMap.get('inspectorCloudflareNotice').textContent).toContain('The command uses --http1.1 to match the scanner');
 
-		// Switch to initial blocked (403) variant
+		// Toggle Force --http1.1 off: curl command and CF note update immediately and persist to safeStorage
+		const forceCheckbox = elMap.get('inspectorForceHttp11');
+		expect(forceCheckbox.checked).toBe(true);
+		forceCheckbox.checked = false;
+		forceCheckbox.onchange();
+		expect(storage.get('wafchecker_curlForceHttp11')).toBe('0');
+		expect(elMap.get('inspectorCurlPre').textContent).toContain('curl -i -g');
+		expect(elMap.get('inspectorCurlPre').textContent).not.toContain('--http1.1');
+		expect(elMap.get('inspectorCloudflareNotice').textContent).toContain('--http1.1 is disabled');
+
+		// Switch to initial blocked (403) variant (not cached)
 		const variantButtons = elMap.get('inspectorVariants').children;
 		expect(variantButtons).toHaveLength(2);
 		expect(variantButtons[0].textContent).toBe('UA bypass: Googlebot (200)');
@@ -468,6 +663,57 @@ describe('WAF Checker API', () => {
 		expect(elMap.get('inspectorCurlPre').textContent).not.toContain('Googlebot/2.1');
 		expect(elMap.get('inspectorResponsePre').textContent).toContain('blocked-body');
 		expect(elMap.get('inspectorTruncatedNote').style.display).toBe('none');
+		expect(elMap.get('inspectorCacheNotice').classList.contains('d-none')).toBe(true);
+
+		// Non-Cloudflare, uncached target hides both notices and respects saved forceHttp11='0'
+		openRequestInspector(
+			{
+				category: 'SQL Injection',
+				method: 'GET',
+				payload: 'test',
+				status: 200,
+				verdict: 'exposed',
+				responseTime: 20,
+				wafType: 'AWS WAF',
+				exchange: {
+					request: { method: 'GET', url: 'https://noncf.example.com/', headers: {} },
+					response: { status: 200, statusText: 'OK', headers: { Server: 'nginx' }, body: 'ok' },
+				},
+			},
+			{ targetUrl: 'https://noncf.example.com/', followRedirect: false },
+		);
+		expect(forceCheckbox.checked).toBe(false);
+		expect(elMap.get('inspectorCurlPre').textContent).toContain('curl -i -g');
+		expect(elMap.get('inspectorCurlPre').textContent).not.toContain('--http1.1');
+		expect(elMap.get('inspectorCacheNotice').classList.contains('d-none')).toBe(true);
+		expect(elMap.get('inspectorCloudflareNotice').classList.contains('d-none')).toBe(true);
+		expect(innerHtmlWrites).toBe(0);
+
+		// Response carrying Worker-injected cf-ray + server: cloudflare headers must NOT trigger CF notice when wafType is not Cloudflare
+		openRequestInspector(
+			{
+				category: 'SQL Injection',
+				method: 'GET',
+				payload: 'test',
+				status: 200,
+				verdict: 'exposed',
+				responseTime: 20,
+				wafType: 'Unknown',
+				exchange: {
+					request: { method: 'GET', url: 'https://worker-proxied.example.com/', headers: {} },
+					response: {
+						status: 200,
+						statusText: 'OK',
+						headers: { Server: 'cloudflare', 'CF-Ray': 'abc123-FRA' },
+						body: 'ok',
+					},
+				},
+			},
+			{ targetUrl: 'https://worker-proxied.example.com/', followRedirect: false },
+		);
+		expect(elMap.get('inspectorCloudflareNotice').classList.contains('d-none')).toBe(true);
+		expect(elMap.get('inspectorCloudflareNotice').textContent).toBe('');
+		expect(innerHtmlWrites).toBe(0);
 	});
 
 	it('handles /api/virtual-patch with includeMisses: true for 404 status vectors', async () => {

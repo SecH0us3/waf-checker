@@ -37,6 +37,16 @@ const SEVERITY_STYLE = {
 };
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
 
+function isCacheSeverityLowered(r, eff) {
+	if (!r || !r.severity) return false;
+	if (eff && eff.bypassed) return false;
+	if ((r.userAgentBypass && r.userAgentBypass.bypassed) || (r.ipHeaderBypass && r.ipHeaderBypass.bypassed) || (r.hostPortBypass && r.hostPortBypass.bypassed)) {
+		return false;
+	}
+	if (r.openRedirect) return false;
+	return Boolean(r.cacheHit && r.cacheHit.hit === true);
+}
+
 function severityBadge(severity, score) {
 	if (!SEVERITY_STYLE[severity]) return '';
 	const title = score !== undefined ? ` title="Severity score ${Number(score).toFixed(1)} / 10"` : '';
@@ -505,6 +515,13 @@ function renderReport(results, falsePositiveMode = false) {
 		if (r.verdict === 'challenge') {
 			challengeBadge = `<span class="badge bg-info text-dark ms-2" title="Bot-management challenge (CAPTCHA/JS interstitial): the automated request was stopped, but the mitigation is challenge-based and bypassable with a real browser or a CAPTCHA solver.">🧩 Challenge</span>`;
 		}
+		let cacheBadge = '';
+		if (!falsePositiveMode && eff.cacheHit && eff.cacheHit.hit) {
+			const agePart = eff.cacheHit.ageSeconds ? `, age ${eff.cacheHit.ageSeconds}s` : '';
+			const severityPart = isCacheSeverityLowered(r, eff) ? '; severity lowered.' : '.';
+			const cacheTitle = `${eff.cacheHit.indicator}${agePart} — Served from CDN cache — request may not have reached the origin server${severityPart}`;
+			cacheBadge = `<span class="badge ms-2 cache-hit-badge" title="${escapeHtml(cacheTitle)}">📦 Cache HIT</span>`;
+		}
 		const hasBypassOrRedirect = Boolean(uaBadge || ipBadge || hostPortBadge || redirectBadge);
 		const rowClass = hasBypassOrRedirect ? 'result-row-clickable ua-bypass-row' : 'result-row-clickable';
 		const safeEffStatus = escapeHtml(String(eff.status ?? ''));
@@ -520,7 +537,7 @@ function renderReport(results, falsePositiveMode = false) {
 			`<td class='text-center' data-label='Method'>${escapeHtml(String(r.method ?? ''))}</td>` +
 			`<td class='${status_class} text-center' data-label='Status' data-sort-value='${safeEffStatus}'>${statusCellHtml}</td>` +
 			`<td class='text-center' data-label='Response Time'>${escapeHtml(String(responseTime))}ms</td>` +
-			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${inspectBtn}${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${redirectBadge}${challengeBadge}${baselineBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
+			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${inspectBtn}${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${redirectBadge}${challengeBadge}${baselineBadge}${cacheBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
 			`</tr>`;
 	}
 	html += `</tbody></table>`;
@@ -1984,6 +2001,15 @@ function restoreStateFromLocalStorage() {
 		const el = document.getElementById('calibrateBaseline');
 		if (el) {
 			el.checked = calibrateBaseline === '1';
+		}
+	}
+
+	// Inspector curl --http1.1 toggle (defaults to on when never set)
+	const curlForceHttp11 = safeStorage.getItem('wafchecker_curlForceHttp11');
+	if (curlForceHttp11 !== null) {
+		const el = document.getElementById('inspectorForceHttp11');
+		if (el) {
+			el.checked = curlForceHttp11 !== '0';
 		}
 	}
 
@@ -3952,6 +3978,17 @@ function inspectorClearNode(el) {
 	while (el.firstChild) el.removeChild(el.firstChild);
 }
 
+function inspectorSetVisible(el, visible) {
+	if (!el) return;
+	if (el.classList && typeof el.classList.toggle === 'function') {
+		el.classList.toggle('d-none', !visible);
+		return;
+	}
+	const classes = String(el.className || '').split(/\s+/).filter(Boolean).filter((c) => c !== 'd-none');
+	if (!visible) classes.push('d-none');
+	el.className = classes.join(' ');
+}
+
 function inspectorBindCopyButton(btn, getText, defaultLabel) {
 	if (!btn) return;
 	btn.textContent = defaultLabel;
@@ -4063,8 +4100,11 @@ function openRequestInspector(item, options) {
 	}
 
 	const curlPre = document.getElementById('inspectorCurlPre');
+	const forceHttp11Checkbox = document.getElementById('inspectorForceHttp11');
 	const redactedNote = document.getElementById('inspectorRedactedNote');
 	const truncatedNote = document.getElementById('inspectorTruncatedNote');
+	const cacheNotice = document.getElementById('inspectorCacheNotice');
+	const cfNotice = document.getElementById('inspectorCloudflareNotice');
 	const reqNote = document.getElementById('inspectorReqNote');
 	const reqPre = document.getElementById('inspectorRequestPre');
 	const finalUrlNote = document.getElementById('inspectorFinalUrlNote');
@@ -4072,6 +4112,8 @@ function openRequestInspector(item, options) {
 	const variantWrap = document.getElementById('inspectorVariantWrap');
 	const variantList = document.getElementById('inspectorVariants');
 
+	let forceHttp11 = safeStorage.getItem('wafchecker_curlForceHttp11') !== '0';
+	let activeVariantIndex = 0;
 	let currentCurlText = '';
 	let currentReqText = '';
 	let currentRespText = '';
@@ -4080,6 +4122,7 @@ function openRequestInspector(item, options) {
 	const renderVariant = function (index) {
 		const v = variants[index];
 		if (!v) return;
+		activeVariantIndex = index;
 
 		for (let i = 0; i < variantButtons.length; i++) {
 			const isActive = i === index;
@@ -4091,7 +4134,7 @@ function openRequestInspector(item, options) {
 
 		urlValueEl.textContent = String((v.exchange && v.exchange.request && v.exchange.request.url) || '');
 
-		currentCurlText = buildCurlCommand(v.exchange, { followRedirect });
+		currentCurlText = buildCurlCommand(v.exchange, { followRedirect, forceHttp11 });
 		if (curlPre) curlPre.textContent = currentCurlText;
 		if (redactedNote) {
 			const hasRedacted = currentCurlText.indexOf('[REDACTED]') !== -1 || currentCurlText.indexOf('%5BREDACTED%5D') !== -1;
@@ -4108,6 +4151,31 @@ function openRequestInspector(item, options) {
 			} else {
 				truncatedNote.textContent = '';
 				truncatedNote.style.display = 'none';
+			}
+		}
+
+		if (cacheNotice) {
+			const variantCacheHit = v.cacheHit || (v.exchange && v.exchange.response ? detectCacheHit(v.exchange.response.headers) : undefined);
+			if (variantCacheHit && variantCacheHit.hit) {
+				const agePart = variantCacheHit.ageSeconds ? `, age ${variantCacheHit.ageSeconds}s` : '';
+				cacheNotice.textContent = `📦 Served from CDN cache (${variantCacheHit.indicator}${agePart}). This response came from an edge cache and may not have reached the origin server — verify on an uncached path or with a cache-busting query parameter.`;
+				inspectorSetVisible(cacheNotice, true);
+			} else {
+				cacheNotice.textContent = '';
+				inspectorSetVisible(cacheNotice, false);
+			}
+		}
+
+		if (cfNotice) {
+			if (isCloudflareTarget(item, v)) {
+				const httpNote = forceHttp11
+					? 'The command uses --http1.1 to match the scanner; for direct testing without Worker edge effects, use @waf-checker/cli.'
+					: 'Note: --http1.1 is disabled, so curl may negotiate HTTP/2; for direct testing without Worker edge effects, use @waf-checker/cli.';
+				cfNotice.textContent = `ℹ️ Cloudflare target: when hosted on Cloudflare Workers, the Web UI sends HTTP/1.1 subrequests from a Cloudflare edge IP, so a local curl may receive a different status due to TLS/JA4 fingerprint, client IP/ASN, or Worker-to-Cloudflare routing. ${httpNote}`;
+				inspectorSetVisible(cfNotice, true);
+			} else {
+				cfNotice.textContent = '';
+				inspectorSetVisible(cfNotice, false);
 			}
 		}
 
@@ -4169,6 +4237,15 @@ function openRequestInspector(item, options) {
 		} else {
 			variantWrap.style.display = 'none';
 		}
+	}
+
+	if (forceHttp11Checkbox) {
+		forceHttp11Checkbox.checked = forceHttp11;
+		forceHttp11Checkbox.onchange = function () {
+			forceHttp11 = Boolean(forceHttp11Checkbox.checked);
+			safeStorage.setItem('wafchecker_curlForceHttp11', forceHttp11 ? '1' : '0');
+			renderVariant(activeVariantIndex);
+		};
 	}
 
 	renderVariant(0);
