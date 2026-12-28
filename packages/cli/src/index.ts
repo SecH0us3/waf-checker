@@ -410,7 +410,11 @@ export function getFetch(opts: FetchOptions = {}): typeof fetch {
 
 	const bind = (dispatcher: any): typeof fetch => {
 		const undiciFetch = undici().fetch;
-		return ((url: any, init: any) => undiciFetch(url, { ...init, dispatcher })) as any;
+		return ((url: any, init: any) => {
+			const headers = new Headers(init?.headers);
+			if (!headers.has('user-agent')) headers.set('User-Agent', 'node');
+			return undiciFetch(url, { ...init, headers, dispatcher });
+		}) as any;
 	};
 
 	if (proxyDispatcher) {

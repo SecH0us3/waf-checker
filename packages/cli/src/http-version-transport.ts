@@ -153,13 +153,11 @@ function isAlpnUnsupportedError(err: unknown): boolean {
 	if (/timed out|aborted/i.test(msg)) return false;
 	if (
 		code === 'ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL' ||
-		causeCode === 'ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL' ||
-		code === 'ERR_HTTP2_ERROR' ||
-		code === 'ERR_HTTP2_SESSION_ERROR'
+		causeCode === 'ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL'
 	) {
 		return true;
 	}
-	return /ALPN|no application protocol|does not support HTTP\/2|ERR_HTTP2_ERROR/i.test(combined);
+	return /ALPN|no application protocol/i.test(combined);
 }
 
 function decodeChunkedBody(raw: Buffer, maxBytes: number): Buffer {

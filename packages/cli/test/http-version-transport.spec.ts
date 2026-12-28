@@ -353,4 +353,82 @@ describe('CLI wire-level HTTP version transport', () => {
 			await new Promise<void>((resolve) => server.close(() => resolve()));
 		}
 	});
+
+	it('sends matching default User-Agent: node across getFetch, fetchWithHttp2, and fetchWithHttp10', async () => {
+		const { key, cert } = generateSelfSignedCert();
+		const seenUas: Array<{ proto: string; ua: string | undefined }> = [];
+		const h2Server = http2.createSecureServer({ key, cert, allowHTTP1: true }, (req, res) => {
+			seenUas.push({ proto: req.httpVersion, ua: req.headers['user-agent'] });
+			res.writeHead(200);
+			res.end('ok');
+		});
+		const h10Server = net.createServer((socket) => {
+			let data = '';
+			socket.on('data', (chunk) => {
+				data += chunk.toString('latin1');
+				if (data.includes('\r\n\r\n')) {
+					const uaLine = data.split('\r\n').find((l) => l.toLowerCase().startsWith('user-agent:'));
+					seenUas.push({ proto: '1.0', ua: uaLine ? uaLine.split(':').slice(1).join(':').trim() : undefined });
+					socket.end('HTTP/1.0 200 OK\r\nContent-Length: 2\r\n\r\nok');
+				}
+			});
+		});
+
+		await Promise.all([
+			new Promise<void>((resolve) => h2Server.listen(0, '127.0.0.1', () => resolve())),
+			new Promise<void>((resolve) => h10Server.listen(0, '127.0.0.1', () => resolve())),
+		]);
+		const h2Port = (h2Server.address() as net.AddressInfo).port;
+		const h10Port = (h10Server.address() as net.AddressInfo).port;
+
+		try {
+			const baselineFetch = getFetch({ explicitHost: true, insecure: true });
+			await baselineFetch(`https://127.0.0.1:${h2Port}/base`);
+			await fetchWithHttp2(`https://127.0.0.1:${h2Port}/h2`, undefined, { insecure: true });
+			await fetchWithHttp10(`http://127.0.0.1:${h10Port}/h10`);
+
+			expect(seenUas).toEqual([
+				{ proto: '1.1', ua: 'node' },
+				{ proto: '2.0', ua: 'node' },
+				{ proto: '1.0', ua: 'node' },
+			]);
+		} finally {
+			await Promise.all([
+				new Promise<void>((resolve) => h2Server.close(() => resolve())),
+				new Promise<void>((resolve) => h10Server.close(() => resolve())),
+			]);
+		}
+	});
+
+	it('does not cache HTTP/2 GOAWAY errors as ALPN-unsupported', async () => {
+		const { key, cert } = generateSelfSignedCert();
+		let attempt = 0;
+		const server = http2.createSecureServer({ key, cert, allowHTTP1: true });
+		server.on('sessionError', () => {});
+		server.on('stream', (stream, _headers) => {
+			stream.on('error', () => {});
+			attempt++;
+			if (attempt === 1) {
+				stream.session?.goaway(http2.constants.NGHTTP2_INTERNAL_ERROR);
+				stream.session?.destroy();
+				return;
+			}
+			stream.respond({ ':status': 200 });
+			stream.end('second-probe-ok');
+		});
+
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+		const port = (server.address() as net.AddressInfo).port;
+
+		try {
+			const hvFetch = createHttpVersionFetch({ insecure: true });
+			await expect(hvFetch('HTTP/2', `https://127.0.0.1:${port}/first`)).rejects.toThrow();
+			const res = await hvFetch('HTTP/2', `https://127.0.0.1:${port}/second`);
+			expect(res.status).toBe(200);
+			expect(await res.text()).toBe('second-probe-ok');
+			expect(attempt).toBe(2);
+		} finally {
+			await new Promise<void>((resolve) => server.close(() => resolve()));
+		}
+	});
 });
