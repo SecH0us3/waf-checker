@@ -78,7 +78,7 @@ export interface FindingScore {
  */
 export function scoreFinding(r: AuditResultItem): FindingScore | undefined {
 	const make = (score: number, kind: FindingKind): FindingScore => ({ score, kind, severity: severityForScore(score) });
-	if (r.userAgentBypass?.bypassed || r.ipHeaderBypass?.bypassed || r.hostPortBypass?.bypassed) {
+	if (r.userAgentBypass?.bypassed || r.ipHeaderBypass?.bypassed || r.hostPortBypass?.bypassed || r.httpVersionBypass?.bypassed) {
 		return make(9.5, 'allow-list bypass');
 	}
 	if (r.openRedirect) return make(6.0, 'open redirect');
@@ -127,7 +127,21 @@ export interface PriorityItem {
 function actionFor(category: string, kind: FindingKind, sample: AuditResultItem): string {
 	switch (kind) {
 		case 'allow-list bypass': {
-			if (sample.hostPortBypass?.bypassed && !sample.userAgentBypass?.bypassed && !sample.ipHeaderBypass?.bypassed) {
+			if (
+				sample.httpVersionBypass?.bypassed &&
+				!sample.userAgentBypass?.bypassed &&
+				!sample.ipHeaderBypass?.bypassed &&
+				!sample.hostPortBypass?.bypassed
+			) {
+				const versions = (sample.httpVersionBypass.hits ?? []).map((h) => h.version).slice(0, 2).join(', ');
+				return `Apply WAF rules consistently across all HTTP protocol versions (HTTP/1.0, HTTP/1.1, HTTP/2) instead of inspecting only one version${versions ? ` (bypassed via HTTP version ${versions})` : ''}.`;
+			}
+			if (
+				sample.hostPortBypass?.bypassed &&
+				!sample.userAgentBypass?.bypassed &&
+				!sample.ipHeaderBypass?.bypassed &&
+				!sample.httpVersionBypass?.bypassed
+			) {
 				const hosts = (sample.hostPortBypass.hits ?? []).map((h) => h.host).slice(0, 2).join(', ');
 				return `Normalize the Host header (strip default :80/:443 ports or match hostname without port) in WAF rules instead of exact matching against the raw Host header${hosts ? ` (bypassed via ${hosts})` : ''}.`;
 			}
@@ -135,6 +149,7 @@ function actionFor(category: string, kind: FindingKind, sample: AuditResultItem)
 				...(sample.userAgentBypass?.hits ?? []).map((h) => `User-Agent "${h.name}"`),
 				...(sample.ipHeaderBypass?.hits ?? []).map((h) => `${h.headerName}: ${h.headerValue}`),
 				...(sample.hostPortBypass?.hits ?? []).map((h) => `Host: ${h.host}`),
+				...(sample.httpVersionBypass?.hits ?? []).map((h) => `HTTP version ${h.version}`),
 			];
 			return `Stop exempting requests by client-supplied identity${via.length ? ` (${via.slice(0, 2).join(', ')})` : ''}: verify bots by reverse DNS / published IP ranges and only trust forwarding headers set by your own proxy.`;
 		}

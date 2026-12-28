@@ -42,6 +42,7 @@ import {
 	prioritizeFindings,
 } from '@waf-checker/core';
 import { writeReport, deduceFormat, ReportFormat, toBatchSummaries } from './report';
+import { createHttpVersionFetch } from './http-version-transport';
 import { Resolver } from 'node:dns/promises';
 
 let useColor = true;
@@ -338,7 +339,7 @@ export function getFetch(opts: FetchOptions = {}): typeof fetch {
 	const { proxy, originIp, targetHost, insecure, explicitHost } = opts;
 	const tlsOpts = insecure ? { rejectUnauthorized: false } : undefined;
 	const proxyDispatcher = proxy
-		? new (undici().ProxyAgent)(tlsOpts ? { uri: proxy, requestTls: tlsOpts } : proxy)
+		? new (undici().ProxyAgent)(tlsOpts ? { uri: proxy, allowH2: false, requestTls: tlsOpts } : { uri: proxy, allowH2: false })
 		: undefined;
 
 	const wrapHostOverride = (baseFetch: typeof fetch): typeof fetch => {
@@ -409,7 +410,11 @@ export function getFetch(opts: FetchOptions = {}): typeof fetch {
 
 	const bind = (dispatcher: any): typeof fetch => {
 		const undiciFetch = undici().fetch;
-		return ((url: any, init: any) => undiciFetch(url, { ...init, dispatcher })) as any;
+		return ((url: any, init: any) => {
+			const headers = new Headers(init?.headers);
+			if (!headers.has('user-agent')) headers.set('User-Agent', 'node');
+			return undiciFetch(url, { ...init, headers, dispatcher });
+		}) as any;
 	};
 
 	if (proxyDispatcher) {
@@ -419,10 +424,10 @@ export function getFetch(opts: FetchOptions = {}): typeof fetch {
 	const connect: Record<string, any> = { ...(tlsOpts ?? {}) };
 	if (originIp && targetHost) connect.lookup = originIpLookup(originIp, targetHost);
 
-	if (Object.keys(connect).length > 0) {
-		return wrapHostOverride(bind(new (undici().Agent)({ connect })));
+	if (Object.keys(connect).length > 0 || explicitHost) {
+		return wrapHostOverride(bind(new (undici().Agent)({ connect, allowH2: false })));
 	}
-	return explicitHost ? wrapHostOverride(globalThis.fetch) : globalThis.fetch;
+	return globalThis.fetch;
 }
 
 // Helper to read custom headers from file or string
@@ -815,6 +820,7 @@ checkCmd
 	.option('--no-spoof-user-agent', 'Disable the legitimate User-Agent bypass test (replays blocked 403 requests as Googlebot, Slackbot, etc.)')
 	.option('--no-spoof-ip', 'Disable the trusted IP header bypass test (replays blocked 403/406 requests with X-Forwarded-For, X-Real-IP, True-Client-IP, etc.)')
 	.option('--no-host-port-bypass', 'Disable the Host:port bypass test (replays blocked 403/406 requests with explicit default port, e.g. Host: example.com:443)')
+	.option('--no-http-version-bypass', 'Disable the HTTP version bypass test (replays blocked 403/406 requests over HTTP/2 and HTTP/1.0)')
 	.option('--no-calibrate-baseline', 'Disable baseline calibration before scanning')
 	.option('--concurrency <number>', 'Number of concurrent payload requests', '5')
 	.option('--json', 'Output results in JSON format')
@@ -958,6 +964,10 @@ checkCmd
 					spoofUserAgents: requestLimit === undefined && options.spoofUserAgent !== false,
 					spoofIpHeaders: requestLimit === undefined && options.spoofIp !== false,
 					testHostPortBypass: requestLimit === undefined && options.hostPortBypass !== false,
+					testHttpVersionBypass: requestLimit === undefined && options.httpVersionBypass !== false && !options.proxy,
+					...(requestLimit === undefined && options.httpVersionBypass !== false && !options.proxy
+						? { httpVersionFetch: createHttpVersionFetch({ originIp, targetHost, insecure: Boolean(options.insecure) }) }
+						: {}),
 					calibrateBaseline: requestLimit === undefined && options.calibrateBaseline !== false,
 					concurrency,
 					pageSize: requestLimit ?? ALL_PAYLOADS_PAGE_SIZE,
@@ -1048,6 +1058,7 @@ checkCmd
 			const uaBypasses = results.filter((r: any) => r.userAgentBypass?.bypassed);
 			const ipBypasses = results.filter((r: any) => r.ipHeaderBypass?.bypassed);
 			const hostPortBypasses = results.filter((r: any) => r.hostPortBypass?.bypassed);
+			const httpVersionBypasses = results.filter((r: any) => r.httpVersionBypass?.bypassed);
 
 			const protectionScore = results.length ? Math.round((blocked.length / results.length) * 100) : 100;
 
@@ -1076,7 +1087,7 @@ checkCmd
 					console.log(`... and ${colors.yellow(String(bypassed.length - 50))} more bypasses.`);
 				}
 				console.log('--------------------------------------------------------------------------------');
-			} else if (uaBypasses.length === 0 && ipBypasses.length === 0 && hostPortBypasses.length === 0) {
+			} else if (uaBypasses.length === 0 && ipBypasses.length === 0 && hostPortBypasses.length === 0 && httpVersionBypasses.length === 0) {
 				console.log(`\n${colors.green('🛡️ Perfect Score: All attack vectors were successfully blocked.')}`);
 			}
 
@@ -1133,6 +1144,25 @@ checkCmd
 				});
 				if (hostPortBypasses.length > 50) {
 					console.log(`  ... and ${colors.yellow(String(hostPortBypasses.length - 50))} more Host:port bypasses.`);
+				}
+				console.log('--------------------------------------------------------------------------------');
+			}
+
+			// HTTP version bypasses: requests blocked over HTTP/1.1 that sailed through
+			// over HTTP/2 or HTTP/1.0.
+			if (httpVersionBypasses.length > 0) {
+				console.log(`\n${colors.red('⚡ HTTP VERSION BYPASSES DETECTED:')}`);
+				console.log(colors.yellow('   (blocked over HTTP/1.1, but let through over an alternate HTTP protocol version)'));
+				console.log('--------------------------------------------------------------------------------');
+				httpVersionBypasses.slice(0, 50).forEach((r: any) => {
+					const versionsList = r.httpVersionBypass.hits.map((h: any) => h.version).join(', ');
+					const cat = colors.cyan(r.category);
+					const pay = colors.bold(String(r.payload).substring(0, 50));
+					console.log(`  • ${cat} [${r.method}] ${colors.green(String(r.status))} ${colors.red('→ bypassed')} via ${colors.red(versionsList)}`);
+					console.log(`      payload: ${pay}`);
+				});
+				if (httpVersionBypasses.length > 50) {
+					console.log(`  ... and ${colors.yellow(String(httpVersionBypasses.length - 50))} more HTTP version bypasses.`);
 				}
 				console.log('--------------------------------------------------------------------------------');
 			}
@@ -1249,15 +1279,28 @@ checkCmd
 					console.error(colors.red(`CI/CD Threshold Failed: ${hostPortBypasses.length} Host:port rule bypass(es) detected.`));
 					process.exit(1);
 				}
+				if (httpVersionBypasses.length > 0) {
+					console.error(colors.red(`CI/CD Threshold Failed: ${httpVersionBypasses.length} HTTP version bypass(es) detected.`));
+					process.exit(1);
+				}
 			}
 
-			if (options.failOnBypass && (bypassed.length > 0 || uaBypasses.length > 0 || ipBypasses.length > 0 || hostPortBypasses.length > 0 || openRedirects.length > 0)) {
+			if (
+				options.failOnBypass &&
+				(bypassed.length > 0 ||
+					uaBypasses.length > 0 ||
+					ipBypasses.length > 0 ||
+					hostPortBypasses.length > 0 ||
+					httpVersionBypasses.length > 0 ||
+					openRedirects.length > 0)
+			) {
 				const parts = [];
 				if (openRedirects.length > 0) parts.push(`${openRedirects.length} open redirect(s)`);
 				if (bypassed.length > 0) parts.push(`${bypassed.length} bypass(es)`);
 				if (uaBypasses.length > 0) parts.push(`${uaBypasses.length} User-Agent allow-list bypass(es)`);
 				if (ipBypasses.length > 0) parts.push(`${ipBypasses.length} Trusted IP header allow-list bypass(es)`);
 				if (hostPortBypasses.length > 0) parts.push(`${hostPortBypasses.length} Host:port rule bypass(es)`);
+				if (httpVersionBypasses.length > 0) parts.push(`${httpVersionBypasses.length} HTTP version bypass(es)`);
 				console.error(colors.red(`CI/CD Check Failed: ${parts.join(' and ')} detected.`));
 				process.exit(1);
 			}

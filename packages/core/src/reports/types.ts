@@ -2,10 +2,14 @@ import { BaselineProfile, BaselineNote, isBaselineInconclusive } from '../baseli
 import type { FindingSeverity } from './severity';
 import { countBySeverity } from './severity';
 
+export type HttpProtocolVersion = 'HTTP/1.0' | 'HTTP/1.1' | 'HTTP/2';
+
 export interface HttpRequestSnapshot {
 	method: string;
 	/** Redacted final target URL actually requested. */
 	url: string;
+	/** HTTP protocol version used for the request (e.g. 'HTTP/2', 'HTTP/1.0'). */
+	httpVersion?: HttpProtocolVersion;
 	/** Redacted request headers (capped). */
 	headers: Record<string, string>;
 	/** True when headers were truncated (count > cap or value length > cap). */
@@ -85,6 +89,13 @@ export interface AuditResultItem {
 	 * default port (`:443` / `:80`) to the Host header bypassed the block.
 	 */
 	hostPortBypass?: HostPortBypassInfo;
+	/**
+	 * Populated only when the request was blocked by the WAF AND the
+	 * HTTP version bypass test was enabled (with a wire-level transport).
+	 * Describes which alternate HTTP protocol versions (`HTTP/2`, `HTTP/1.0`)
+	 * bypassed the block.
+	 */
+	httpVersionBypass?: HttpVersionBypassInfo;
 	/**
 	 * Set when the response sent the client to evil.com (3xx Location or Refresh),
 	 * e.g. the Open Redirect path probe `/%2fevil.com` answered with `Location: //evil.com`.
@@ -176,6 +187,30 @@ export interface HostPortBypassInfo {
 	tested: number;
 	/** The Host:port probes that got through (empty when nothing bypassed). */
 	hits: HostPortBypassHit[];
+}
+
+/** A single alternate HTTP protocol version that turned a blocked request into a non-blocked one. */
+export interface HttpVersionBypassHit {
+	/** HTTP protocol version that bypassed the WAF block, e.g. "HTTP/2" or "HTTP/1.0". */
+	version: HttpProtocolVersion;
+	/** Response status observed with this HTTP version. */
+	status: number | string;
+	/** Verdict with this HTTP version ('passed' or 'exposed'). */
+	verdict: 'passed' | 'exposed';
+	/** Optional CDN cache-hit metadata for this bypass hit. */
+	cacheHit?: CacheHitInfo;
+	/** Optional redacted HTTP request/response snapshot for this bypass hit. */
+	exchange?: HttpExchangeSnapshot;
+}
+
+/** Result of replaying a blocked request over alternate HTTP protocol versions. */
+export interface HttpVersionBypassInfo {
+	/** True if at least one alternate HTTP protocol version bypassed the block. */
+	bypassed: boolean;
+	/** How many alternate HTTP protocol versions were probed. */
+	tested: number;
+	/** Protocol versions that got through (empty when nothing bypassed). */
+	hits: HttpVersionBypassHit[];
 }
 
 export interface CheckResultEnvelope {

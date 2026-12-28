@@ -80,7 +80,7 @@ describe('Web UI help-docs.js coverage and accuracy', () => {
 		const expectedSettings = extractRightPanelSettings();
 		const expectedIds = [...expectedSettings.keys()];
 		const actualIds = Object.keys(SETTING_HELP_DOCS);
-		expect(expectedIds).toHaveLength(13);
+		expect(expectedIds).toHaveLength(14);
 		expect(new Set(actualIds)).toEqual(new Set(expectedIds));
 		expect(actualIds).toHaveLength(expectedIds.length);
 

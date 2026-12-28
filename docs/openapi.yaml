@@ -479,6 +479,8 @@ components:
           $ref: '#/components/schemas/IpHeaderBypassInfo'
         hostPortBypass:
           $ref: '#/components/schemas/HostPortBypassInfo'
+        httpVersionBypass:
+          $ref: '#/components/schemas/HttpVersionBypassInfo'
         exchange:
           $ref: '#/components/schemas/HttpExchangeSnapshot'
         cacheHit:
@@ -518,6 +520,10 @@ components:
           type: string
           description: Redacted final target URL actually requested
           example: https://example.com/api?test=%27+OR+1%3D1--
+        httpVersion:
+          type: string
+          enum: ['HTTP/1.0', 'HTTP/1.1', 'HTTP/2']
+          description: HTTP protocol version used for the request
         headers:
           type: object
           additionalProperties:
@@ -664,6 +670,35 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/HostPortBypassHit'
+
+    HttpVersionBypassHit:
+      type: object
+      required: [version, status, verdict]
+      properties:
+        version:
+          type: string
+          enum: ['HTTP/1.0', 'HTTP/1.1', 'HTTP/2']
+          example: 'HTTP/2'
+        status:
+          oneOf: [{ type: integer }, { type: string }]
+        verdict:
+          type: string
+          enum: [passed, exposed]
+        exchange:
+          $ref: '#/components/schemas/HttpExchangeSnapshot'
+        cacheHit:
+          $ref: '#/components/schemas/CacheHitInfo'
+
+    HttpVersionBypassInfo:
+      type: object
+      required: [bypassed, tested, hits]
+      properties:
+        bypassed: { type: boolean }
+        tested: { type: integer }
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/HttpVersionBypassHit'
 
     CheckResultEnvelope:
       type: object
