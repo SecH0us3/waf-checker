@@ -142,6 +142,25 @@ paths:
             enum: ["0", "1", "true", "false"]
             default: "0"
           description: When set to 1 or true, wraps results in a pagination envelope
+        - name: includeExchange
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["0", "1"]
+            default: "0"
+          description: >-
+            When set to 1, captures redacted HTTP request/response snapshots (`exchange`) on each
+            result item and on each bypass hit. Body previews are capped at 2048 characters
+            (`bodyTruncated: true` when trimmed), headers are capped at 50 entries and 512 characters
+            per value (`headersTruncated: true` when trimmed). Sensitive header names, URL
+            parameters/fragments, URL-bearing headers (Location, Content-Location, Referer, Refresh,
+            Link), and sensitive JSON/form body keys are redacted before truncation, and extracted
+            request secret values are scrubbed from captured headers and bodies. Note:
+            `isValidTargetUrl` validates the URL string and IP literals rather than DNS resolution;
+            when self-hosting the worker inside an internal network, a hostname that resolves to an
+            internal address could return up to 2048 characters of response body with
+            `includeExchange=1`.
       responses:
         '200':
           description: Audit results (bare array by default, or envelope if ?envelope=1)
@@ -159,6 +178,18 @@ paths:
           $ref: '#/components/responses/SelfScanRefusedError'
     post:
       summary: Run security payload check with request body configuration
+      parameters:
+        - name: includeExchange
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["0", "1"]
+            default: "0"
+          description: >-
+            When set to 1, captures redacted HTTP request/response snapshots (`exchange`) on each
+            result item and on each bypass hit (same caps, redaction, and DNS-resolution caveat as
+            GET /api/check).
       requestBody:
         required: false
         content:
@@ -408,7 +439,10 @@ components:
           oneOf:
             - type: integer
             - type: string
-          description: HTTP status code or string 'ERR' on network failure
+          description: >-
+            HTTP status code of the initial baseline request (always preserved even when a bypass
+            probe succeeds), or string 'ERR' / 'BLOCKED' on failure. The Web UI renders the effective
+            bypass status separately (e.g. `200`, `was 403`).
           example: 403
         is_redirect:
           type: boolean
@@ -439,6 +473,197 @@ components:
           nullable: true
           description: Error reason if status is 'ERR' (e.g. 'timeout', 'dns', 'connection_reset')
           example: timeout
+        userAgentBypass:
+          $ref: '#/components/schemas/UserAgentBypassInfo'
+        ipHeaderBypass:
+          $ref: '#/components/schemas/IpHeaderBypassInfo'
+        hostPortBypass:
+          $ref: '#/components/schemas/HostPortBypassInfo'
+        exchange:
+          $ref: '#/components/schemas/HttpExchangeSnapshot'
+        cacheHit:
+          $ref: '#/components/schemas/CacheHitInfo'
+
+    CacheHitInfo:
+      type: object
+      required:
+        - hit
+        - indicator
+      properties:
+        hit:
+          type: boolean
+          enum: [true]
+          example: true
+        indicator:
+          type: string
+          description: Primary cache indicator header, e.g. "cf-cache-status: HIT" or "x-cache: Hit from cloudfront"
+          example: 'cf-cache-status: HIT'
+        ageSeconds:
+          type: integer
+          minimum: 1
+          description: Parsed Age header value in seconds, when > 0
+          example: 56664
+
+    HttpRequestSnapshot:
+      type: object
+      required:
+        - method
+        - url
+        - headers
+      properties:
+        method:
+          type: string
+          example: GET
+        url:
+          type: string
+          description: Redacted final target URL actually requested
+          example: https://example.com/api?test=%27+OR+1%3D1--
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: Redacted request headers (capped at 50 entries and 512 chars per value)
+        headersTruncated:
+          type: boolean
+          description: True when request headers exceeded the count or value-length cap
+        body:
+          type: string
+          description: Redacted request body preview if sent (POST/PUT), capped at 2048 chars
+        bodyTruncated:
+          type: boolean
+          description: True when request body exceeded 2048 chars
+        originIpOverride:
+          type: string
+          description: Validated public origin IP override if used (for curl --resolve)
+
+    HttpResponseSnapshot:
+      type: object
+      required:
+        - status
+        - headers
+        - body
+      properties:
+        status:
+          oneOf:
+            - type: integer
+            - type: string
+          example: 200
+        statusText:
+          type: string
+          example: OK
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+          description: Redacted response headers (capped at 50 entries and 512 chars per value)
+        headersTruncated:
+          type: boolean
+          description: True when response headers exceeded the count or value-length cap
+        body:
+          type: string
+          description: Redacted response body preview, capped at 2048 chars
+        bodyTruncated:
+          type: boolean
+          description: True when response body exceeded 2048 chars
+        finalUrl:
+          type: string
+          description: Redacted final URL after in-scope redirects, if different from request.url
+        error:
+          type: string
+          nullable: true
+          description: Error category if request failed ('timeout', 'dns', 'ssrf_blocked', etc.)
+
+    HttpExchangeSnapshot:
+      type: object
+      required:
+        - request
+        - response
+      properties:
+        request:
+          $ref: '#/components/schemas/HttpRequestSnapshot'
+        response:
+          $ref: '#/components/schemas/HttpResponseSnapshot'
+
+    UserAgentBypassHit:
+      type: object
+      required: [name, userAgent, status, verdict]
+      properties:
+        name: { type: string, example: Googlebot }
+        userAgent: { type: string }
+        status:
+          oneOf: [{ type: integer }, { type: string }]
+        verdict:
+          type: string
+          enum: [passed, exposed]
+        exchange:
+          $ref: '#/components/schemas/HttpExchangeSnapshot'
+        cacheHit:
+          $ref: '#/components/schemas/CacheHitInfo'
+
+    UserAgentBypassInfo:
+      type: object
+      required: [bypassed, tested, hits]
+      properties:
+        bypassed: { type: boolean }
+        tested: { type: integer }
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserAgentBypassHit'
+
+    IpHeaderBypassHit:
+      type: object
+      required: [name, headerName, headerValue, status, verdict]
+      properties:
+        name: { type: string, example: XFF-Loopback }
+        headerName: { type: string, example: X-Forwarded-For }
+        headerValue: { type: string, example: 127.0.0.1 }
+        status:
+          oneOf: [{ type: integer }, { type: string }]
+        verdict:
+          type: string
+          enum: [passed, exposed]
+        exchange:
+          $ref: '#/components/schemas/HttpExchangeSnapshot'
+        cacheHit:
+          $ref: '#/components/schemas/CacheHitInfo'
+
+    IpHeaderBypassInfo:
+      type: object
+      required: [bypassed, tested, hits]
+      properties:
+        bypassed: { type: boolean }
+        tested: { type: integer }
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/IpHeaderBypassHit'
+
+    HostPortBypassHit:
+      type: object
+      required: [host, status, verdict]
+      properties:
+        host: { type: string, example: 'example.com:443' }
+        status:
+          oneOf: [{ type: integer }, { type: string }]
+        verdict:
+          type: string
+          enum: [passed, exposed]
+        exchange:
+          $ref: '#/components/schemas/HttpExchangeSnapshot'
+        cacheHit:
+          $ref: '#/components/schemas/CacheHitInfo'
+
+    HostPortBypassInfo:
+      type: object
+      required: [bypassed, tested, hits]
+      properties:
+        bypassed: { type: boolean }
+        tested: { type: integer }
+        hits:
+          type: array
+          items:
+            $ref: '#/components/schemas/HostPortBypassHit'
 
     CheckResultEnvelope:
       type: object

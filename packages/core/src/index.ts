@@ -7,6 +7,8 @@ export * from './check';
 export * from './open-redirect';
 export * from './utils/security';
 export * from './utils/payload-utils';
+export * from './utils/curl';
+export * from './utils/cache';
 export * from './reports';
 export * from './reverse-engineering';
 export * from './virtual-patch';

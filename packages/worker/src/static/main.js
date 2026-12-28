@@ -37,6 +37,16 @@ const SEVERITY_STYLE = {
 };
 const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
 
+function isCacheSeverityLowered(r, eff) {
+	if (!r || !r.severity) return false;
+	if (eff && eff.bypassed) return false;
+	if ((r.userAgentBypass && r.userAgentBypass.bypassed) || (r.ipHeaderBypass && r.ipHeaderBypass.bypassed) || (r.hostPortBypass && r.hostPortBypass.bypassed)) {
+		return false;
+	}
+	if (r.openRedirect) return false;
+	return Boolean(r.cacheHit && r.cacheHit.hit === true);
+}
+
 function severityBadge(severity, score) {
 	if (!SEVERITY_STYLE[severity]) return '';
 	const title = score !== undefined ? ` title="Severity score ${Number(score).toFixed(1)} / 10"` : '';
@@ -61,9 +71,12 @@ function fixFirstGroups(results, limit = 5) {
 }
 
 function escapeHtml(str) {
-	const div = document.createElement('div');
-	div.textContent = str;
-	return div.innerHTML;
+	return String(str ?? '')
+		.replace(/&/g, '&amp;')
+		.replace(/</g, '&lt;')
+		.replace(/>/g, '&gt;')
+		.replace(/"/g, '&quot;')
+		.replace(/'/g, '&#39;');
 }
 
 // If the user typed a bare domain (no scheme), default to https:// so the scan
@@ -165,7 +178,11 @@ function getStatusClass(status, is_redirect, falsePositiveMode = false) {
 function renderSummary(results, falsePositiveMode = false) {
 	if (!results || !results.length) return '';
 	const statusCounter = {};
-	for (const r of results) statusCounter[r.status] = (statusCounter[r.status] || 0) + 1;
+	for (const r of results) {
+		const eff = getEffectiveDisplayStatus(r, falsePositiveMode);
+		const key = String(eff.status);
+		statusCounter[key] = (statusCounter[key] || 0) + 1;
+	}
 	const totalRequests = results.length;
 	// px-3 insets the legend + status bars to align with the banner text, while
 	// the results table below stays full-width against the edges.
@@ -187,11 +204,11 @@ function renderSummary(results, falsePositiveMode = false) {
 	for (const code of Object.keys(statusCounter).sort()) {
 		const percent = totalRequests ? (statusCounter[code] / totalRequests) * 100 : 0;
 		const status_class = getStatusClass(code, parseInt(code, 10) >= 300 && parseInt(code, 10) < 400, falsePositiveMode);
-		html += `<div class='d-flex align-items-left mb-1'><div class='min-width-112'><label><input type='checkbox' class='status-filter-checkbox checkbox-align' data-status='${code}' checked> <b>Status ${code}</b></label></div><div class='status-bar ${status_class}' style='width:${percent.toFixed(2)}%;'>${statusCounter[code]}</div></div>`;
+		const safeCode = escapeHtml(code);
+		html += `<div class='d-flex align-items-left mb-1'><div class='min-width-112'><label><input type='checkbox' class='status-filter-checkbox checkbox-align' data-status='${safeCode}' checked> <b>Status ${safeCode}</b></label></div><div class='status-bar ${status_class}' style='width:${percent.toFixed(2)}%;'>${statusCounter[code]}</div></div>`;
 	}
-	// Legitimate User-Agent and Trusted IP Header bypasses are counted separately:
-	// their status is 403 (so they hide inside the green "Status 403" bar), but
-	// they are a real bypass — surface them with their own red indicator + filter.
+	// Legitimate User-Agent, Trusted IP Header, and Host:port bypasses are also
+	// surfaced as quick-filter bars in red alongside the effective status bars.
 	if (!falsePositiveMode) {
 		const uaBypassCount = results.filter((r) => r.userAgentBypass && r.userAgentBypass.bypassed).length;
 		if (uaBypassCount > 0) {
@@ -215,6 +232,10 @@ function renderSummary(results, falsePositiveMode = false) {
 
 function renderReport(results, falsePositiveMode = false) {
 	if (!results || results.length === 0) return '';
+	if (typeof window !== 'undefined') {
+		window._lastRenderedResults = results;
+		window._lastRenderedFalsePositive = falsePositiveMode;
+	}
 	let html = '';
 
 	// The test-mode indicator + status legend are rendered as a compact inline
@@ -314,7 +335,13 @@ function renderReport(results, falsePositiveMode = false) {
 		const ipBypasses = results.filter((r) => r.ipHeaderBypass && r.ipHeaderBypass.bypassed);
 		if (ipBypasses.length > 0) {
 			const hdrSet = new Set();
-			ipBypasses.forEach((r) => (r.ipHeaderBypass.hits || []).forEach((h) => hdrSet.add(`${h.header}: ${h.value}`)));
+			ipBypasses.forEach((r) =>
+				(r.ipHeaderBypass.hits || []).forEach((h) => {
+					const hName = h.headerName ?? h.header ?? '';
+					const hVal = h.headerValue ?? h.value ?? '';
+					hdrSet.add(`${hName}: ${hVal}`);
+				}),
+			);
 			const hdrs = Array.from(hdrSet).slice(0, 5).map((n) => escapeHtml(n)).join(', ');
 			const moreHdrs = hdrSet.size > 5 ? `, +${hdrSet.size - 5}` : '';
 			html += `<div class="alert alert-danger d-flex align-items-start gap-2 mb-3" role="alert">
@@ -367,7 +394,7 @@ function renderReport(results, falsePositiveMode = false) {
 	// Add WAF detection info if available
 	if (results.length > 0 && results[0].wafDetected) {
 		html += `<div class="alert alert-info py-2 px-3 mb-2">
-			<strong>🛡️ WAF Detected:</strong> ${results[0].wafType}
+			<strong>🛡️ WAF Detected:</strong> ${escapeHtml(String(results[0].wafType ?? ''))}
 			<small class="text-muted"> (Auto-detection enabled)</small>
 		</div>`;
 	}
@@ -398,12 +425,14 @@ function renderReport(results, falsePositiveMode = false) {
 		`<th class="vp-sortable text-center" onclick="sortResultsTable(3,'num')">Response Time<span class="sort-caret"></span></th>` +
 		`<th>Payload</th>` +
 		`</tr></thead><tbody>`;
-	for (const r of results) {
-		const status_class = getStatusClass(r.status, r.is_redirect, falsePositiveMode);
+	for (let idx = 0; idx < results.length; idx++) {
+		const r = results[idx];
+		const eff = getEffectiveDisplayStatus(r, falsePositiveMode);
+		const status_class = getStatusClass(eff.status, eff.isRedirect, falsePositiveMode);
 		let codeClass = '';
 		if (falsePositiveMode) {
 			codeClass = r.status == 200 || r.status == '200' ? ' payload-green' : '';
-		} else {
+		} else if (!eff.bypassed) {
 			codeClass =
 				(r.status == 403 || r.status == '403' || r.blocked === true) && r.baselineNote !== 'origin_blocked' && r.baselineNote !== 'challenged_on_benign'
 					? ' payload-green'
@@ -416,7 +445,7 @@ function renderReport(results, falsePositiveMode = false) {
 		if (isBypass) {
 			patchBtn = `<button type="button" class="btn btn-sm btn-outline-danger py-0 px-1 ms-2" style="font-size:0.7rem;" onclick="showVirtualPatchModal('bypasses')" title="Remediate this bypass (200 OK)">🛡️ Patch</button>`;
 		} else if (isMiss) {
-			patchBtn = `<button type="button" class="btn btn-sm btn-outline-warning py-0 px-1 ms-2" style="font-size:0.7rem;" onclick="showVirtualPatchModal('misses')" title="Remediate this unprotected vector (WAF Miss: Status ${r.status})">🛡️ Patch</button>`;
+			patchBtn = `<button type="button" class="btn btn-sm btn-outline-warning py-0 px-1 ms-2" style="font-size:0.7rem;" onclick="showVirtualPatchModal('misses')" title="Remediate this unprotected vector (WAF Miss: Status ${escapeHtml(String(r.status ?? ''))})">🛡️ Patch</button>`;
 		}
 		const responseTime = r.responseTime || 0;
 		// Legitimate User-Agent bypass: blocked (403) with a normal UA, but let
@@ -428,10 +457,10 @@ function renderReport(results, falsePositiveMode = false) {
 			const names = hits.map((h) => h.name);
 			const shown = names.slice(0, 3).map((n) => escapeHtml(n)).join(', ');
 			const extra = names.length > 3 ? ` (+${names.length - 3})` : '';
-			const originStatus = hits.length ? hits[0].status : '';
-			const tested = r.userAgentBypass.tested;
+			const originStatus = escapeHtml(String(hits.length ? hits[0].status : ''));
+			const tested = escapeHtml(String(r.userAgentBypass.tested ?? ''));
 			const title =
-				`Blocked with a normal User-Agent (403), but reached the origin (status ${originStatus}) ` +
+				`Blocked with a normal User-Agent (${escapeHtml(String(r.status ?? ''))}), but reached the origin (status ${originStatus}) ` +
 				`when the request claimed to be a trusted bot: ${escapeHtml(names.join(', '))}. ` +
 				`Probing stopped at the first bypass${tested ? ` after ${tested} identity/identities` : ''}.`;
 			uaBadge = `<span class="badge bg-danger ms-2" title="${title}">🕵️ UA bypass via ${shown}${extra}</span>`;
@@ -441,11 +470,11 @@ function renderReport(results, falsePositiveMode = false) {
 		let ipAttr = '';
 		if (r.ipHeaderBypass && r.ipHeaderBypass.bypassed) {
 			const hits = r.ipHeaderBypass.hits || [];
-			const names = hits.map((h) => `${h.header}: ${h.value}`);
+			const names = hits.map((h) => `${h.headerName ?? h.header ?? ''}: ${h.headerValue ?? h.value ?? ''}`);
 			const shown = names.slice(0, 2).map((n) => escapeHtml(n)).join(', ');
 			const extra = names.length > 2 ? ` (+${names.length - 2})` : '';
-			const originStatus = hits.length ? hits[0].status : '';
-			const tested = r.ipHeaderBypass.tested;
+			const originStatus = escapeHtml(String(hits.length ? hits[0].status : ''));
+			const tested = escapeHtml(String(r.ipHeaderBypass.tested ?? ''));
 			const title =
 				`Blocked normally, but reached the origin (status ${originStatus}) ` +
 				`when spoofing trusted IP header(s): ${escapeHtml(names.join(', '))}. ` +
@@ -460,7 +489,7 @@ function renderReport(results, falsePositiveMode = false) {
 			const hosts = hits.map((h) => h.host);
 			const shown = hosts.slice(0, 2).map((n) => escapeHtml(n)).join(', ');
 			const extra = hosts.length > 2 ? ` (+${hosts.length - 2})` : '';
-			const originStatus = hits.length ? hits[0].status : '';
+			const originStatus = escapeHtml(String(hits.length ? hits[0].status : ''));
 			const title =
 				`Blocked normally, but reached the origin (status ${originStatus}) ` +
 				`when appending the default port to the Host header: ${escapeHtml(hosts.join(', '))}.`;
@@ -473,7 +502,7 @@ function renderReport(results, falsePositiveMode = false) {
 		} else if (r.baselineNote === 'challenged_on_benign') {
 			baselineBadge = `<span class="badge bg-warning text-dark ms-2" title="The benign baseline request got the same bot-management challenge — the bot manager stops every scripted client, so this says nothing about payload filtering">⚠️ Challenged on baseline</span>`;
 		} else if (r.baselineNote === 'custom_block_page') {
-			baselineBadge = `<span class="badge bg-success ms-2" title="Soft-block detected: status ${r.status} returned a WAF security block page">🛡️ Soft Block</span>`;
+			baselineBadge = `<span class="badge bg-success ms-2" title="Soft-block detected: status ${escapeHtml(String(r.status ?? ''))} returned a WAF security block page">🛡️ Soft Block</span>`;
 		}
 		let redirectBadge = '';
 		if (r.openRedirect && !falsePositiveMode) {
@@ -486,14 +515,29 @@ function renderReport(results, falsePositiveMode = false) {
 		if (r.verdict === 'challenge') {
 			challengeBadge = `<span class="badge bg-info text-dark ms-2" title="Bot-management challenge (CAPTCHA/JS interstitial): the automated request was stopped, but the mitigation is challenge-based and bypassable with a real browser or a CAPTCHA solver.">🧩 Challenge</span>`;
 		}
-		const rowClass = uaBadge || ipBadge || hostPortBadge || redirectBadge ? ' class="ua-bypass-row"' : '';
+		let cacheBadge = '';
+		if (!falsePositiveMode && eff.cacheHit && eff.cacheHit.hit) {
+			const agePart = eff.cacheHit.ageSeconds ? `, age ${eff.cacheHit.ageSeconds}s` : '';
+			const severityPart = isCacheSeverityLowered(r, eff) ? '; severity lowered.' : '.';
+			const cacheTitle = `${eff.cacheHit.indicator}${agePart} — Served from CDN cache — request may not have reached the origin server${severityPart}`;
+			cacheBadge = `<span class="badge ms-2 cache-hit-badge" title="${escapeHtml(cacheTitle)}">📦 Cache HIT</span>`;
+		}
+		const hasBypassOrRedirect = Boolean(uaBadge || ipBadge || hostPortBadge || redirectBadge);
+		const rowClass = hasBypassOrRedirect ? 'result-row-clickable ua-bypass-row' : 'result-row-clickable';
+		const safeEffStatus = escapeHtml(String(eff.status ?? ''));
+		const safeBaseStatus = escapeHtml(String(r.status ?? ''));
+		const statusCellHtml = eff.bypassed
+			? `${safeEffStatus}<div class='bypass-orig-status' title='Initially blocked with ${safeBaseStatus}, bypassed with ${safeEffStatus}'>was ${safeBaseStatus}</div>`
+			: safeEffStatus;
+		const inspectAriaLabel = `Inspect ${r.category ?? ''} ${r.method ?? ''} status ${eff.bypassed ? `${r.status} bypassed to ${eff.status}` : eff.status ?? ''}`;
+		const inspectBtn = `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1 ms-2 inspect-row-btn" data-inspect-index="${idx}" title="Inspect HTTP request, response and curl command" aria-label="${escapeHtml(inspectAriaLabel)}">🔍 Inspect</button>`;
 		html +=
-			`<tr data-status='${escapeHtml(String(r.status))}'${uaAttr}${ipAttr}${hostPortAttr}${rowClass}>` +
+			`<tr data-result-index='${idx}' data-status='${safeEffStatus}' data-baseline-status='${safeBaseStatus}'${uaAttr}${ipAttr}${hostPortAttr} class='${rowClass}'>` +
 			`<td data-label='Category'>${escapeHtml(String(r.category ?? ''))}</td>` +
 			`<td class='text-center' data-label='Method'>${escapeHtml(String(r.method ?? ''))}</td>` +
-			`<td class='${status_class} text-center' data-label='Status'>${escapeHtml(String(r.status ?? ''))}</td>` +
+			`<td class='${status_class} text-center' data-label='Status' data-sort-value='${safeEffStatus}'>${statusCellHtml}</td>` +
 			`<td class='text-center' data-label='Response Time'>${escapeHtml(String(responseTime))}ms</td>` +
-			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${redirectBadge}${challengeBadge}${baselineBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
+			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${inspectBtn}${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${redirectBadge}${challengeBadge}${baselineBadge}${cacheBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
 			`</tr>`;
 	}
 	html += `</tbody></table>`;
@@ -551,6 +595,7 @@ function renderCategoryCheckboxes() {
 	if (!container) return;
 	const existingCheckboxes = container.querySelectorAll ? container.querySelectorAll('input[type=checkbox]') : [];
 	if (existingCheckboxes.length === PAYLOAD_CATEGORIES.length) {
+		attachHelpButtons();
 		return;
 	}
 	container.innerHTML = '';
@@ -563,11 +608,12 @@ function renderCategoryCheckboxes() {
       <label class="form-check-label" for="${id}">${cat}</label>`;
 		container.appendChild(div);
 	});
+	attachHelpButtons();
 }
 
 function highlightCategoryCheckboxesByResults(results, falsePositiveMode = false) {
 	// False positive mode: highlight categories where 403 occurs (unexpected block)
-	// Normal mode: highlight categories where 200 occurs (bypass)
+	// Normal mode: highlight categories where effective status is 200 or a bypass succeeded
 	const categoriesWithBadStatus = new Set();
 	if (Array.isArray(results)) {
 		results.forEach((r) => {
@@ -576,7 +622,8 @@ function highlightCategoryCheckboxesByResults(results, falsePositiveMode = false
 					categoriesWithBadStatus.add(r.category);
 				}
 			} else {
-				if (r.status === 200 || r.status === '200') {
+				const eff = getEffectiveDisplayStatus(r, falsePositiveMode);
+				if (eff.status == 200 || eff.status == '200' || eff.bypassed === true) {
 					categoriesWithBadStatus.add(r.category);
 				}
 			}
@@ -914,6 +961,7 @@ async function fetchResults() {
 				spoofUserAgent: spoofUserAgent ? '1' : '0',
 				spoofIpHeaders: spoofIpHeaders ? '1' : '0',
 				testHostPortBypass: testHostPortBypass ? '1' : '0',
+				includeExchange: '1',
 				calibrateBaseline: calibrateBaseline ? '1' : '0',
 				concurrency: spoofUserAgent || spoofIpHeaders || testHostPortBypass ? '2' : '4',
 				detectedWAF: detectedWAFType || '',
@@ -1151,7 +1199,7 @@ async function retestOpenFindings() {
 			}
 			// Most pages of a retest contain few or no matching tests (the plan is paged in full),
 			// so ask for big pages; the server still clamps them to its per-request budget.
-			const params = new URLSearchParams({ ...snapshot.params, pageSize: String(RETEST_PAGE_SIZE), page: String(page), envelope: '1' });
+			const params = new URLSearchParams({ ...snapshot.params, includeExchange: '1', pageSize: String(RETEST_PAGE_SIZE), page: String(page), envelope: '1' });
 			const resp = await fetch(`/api/check?${params.toString()}`, {
 				method: 'POST',
 				headers: { 'Content-Type': 'application/json' },
@@ -1567,7 +1615,7 @@ async function refreshVpCode() {
 			method: 'POST',
 			headers: { 'Content-Type': 'application/json' },
 			body: JSON.stringify({
-				results: payloadResults,
+				results: stripExchangeFromResults(payloadResults),
 				options: {
 					vendor: 'all',
 					tier,
@@ -1955,6 +2003,15 @@ function restoreStateFromLocalStorage() {
 		const el = document.getElementById('calibrateBaseline');
 		if (el) {
 			el.checked = calibrateBaseline === '1';
+		}
+	}
+
+	// Inspector curl --http1.1 toggle (defaults to on when never set)
+	const curlForceHttp11 = safeStorage.getItem('wafchecker_curlForceHttp11');
+	if (curlForceHttp11 !== null) {
+		const el = document.getElementById('inspectorForceHttp11');
+		if (el) {
+			el.checked = curlForceHttp11 !== '0';
 		}
 	}
 
@@ -2381,6 +2438,11 @@ function initApp() {
 		});
 	}
 	renderCategoryCheckboxes();
+	attachHelpButtons();
+	if (!helpTipListenerAttached && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+		document.addEventListener('click', handleHelpTipClick);
+		helpTipListenerAttached = true;
+	}
 	// --- Select all/deselect all buttons ---
 	const selectAllBtn = document.getElementById('selectAllCategoriesBtn');
 	const deselectAllBtn = document.getElementById('deselectAllCategoriesBtn');
@@ -2462,6 +2524,32 @@ function initApp() {
 				filterResultsTableByStatus();
 			}
 		});
+		const openInspectorByIndex = function (idx) {
+			const list = typeof window !== 'undefined' ? window._lastRenderedResults : null;
+			if (!Array.isArray(list) || !Number.isInteger(idx) || idx < 0 || idx >= list.length) return;
+			const item = list[idx];
+			const targetUrl = (currentTestSession && currentTestSession.url) || getNormalizedUrlInput();
+			const followRedirect = Boolean(currentTestSession && currentTestSession.settings && currentTestSession.settings.followRedirect);
+			const falsePositiveMode = Boolean(typeof window !== 'undefined' && window._lastRenderedFalsePositive);
+			openRequestInspector(item, { targetUrl, followRedirect, falsePositiveMode });
+		};
+		resultsDiv.addEventListener('click', function (e) {
+			const target = e.target;
+			if (!target || typeof target.closest !== 'function') return;
+			const inspectBtn = target.closest('button.inspect-row-btn');
+			if (inspectBtn) {
+				openInspectorByIndex(Number(inspectBtn.getAttribute('data-inspect-index')));
+				return;
+			}
+			if (target.closest('button, a, input, label, select, textarea')) return;
+			if (typeof window !== 'undefined' && window.getSelection) {
+				const sel = window.getSelection();
+				if (sel && String(sel.toString()).length > 0) return;
+			}
+			const row = target.closest('tr[data-result-index]');
+			if (!row) return;
+			openInspectorByIndex(Number(row.getAttribute('data-result-index')));
+		});
 	}
 }
 
@@ -2478,26 +2566,35 @@ function filterResultsTableByStatus() {
 	const checkedStatuses = Array.from(document.querySelectorAll('.status-filter-checkbox:checked')).map((cb) =>
 		cb.getAttribute('data-status'),
 	);
-	// A UA-bypass or IP-bypass row's status is 403, so it would vanish when the user unchecks
-	// "Status 403" to focus on problems — exactly when they want to see it. Keep
-	// it visible whenever its own filter is on, regardless of the status filters.
+	// Rows show their effective display status (e.g. 200 on bypass). When bypass
+	// quick-filter checkboxes exist, bypass rows are controlled by their own
+	// bypass filter(s): unchecking a bypass filter hides those rows, while
+	// leaving it checked keeps them visible even when status checkboxes are unchecked.
 	const uaFilter = document.getElementById('uaBypassFilter');
-	const uaFilterOn = !uaFilter || uaFilter.checked;
 	const ipFilter = document.getElementById('ipBypassFilter');
-	const ipFilterOn = !ipFilter || ipFilter.checked;
 	const hostPortFilter = document.getElementById('hostPortBypassFilter');
-	const hostPortFilterOn = !hostPortFilter || hostPortFilter.checked;
+	const filterState = {
+		checkedStatuses,
+		hasBypassFilterUI: Boolean(uaFilter || ipFilter || hostPortFilter),
+		uaFilterOn: Boolean(uaFilter && uaFilter.checked),
+		ipFilterOn: Boolean(ipFilter && ipFilter.checked),
+		hostPortFilterOn: Boolean(hostPortFilter && hostPortFilter.checked),
+	};
 	const searchEl = document.getElementById('resultsSearch');
 	const term = (searchEl?.value || '').trim().toLowerCase();
 
 	const rows = document.querySelectorAll('#resultsTable tr[data-status]');
 	let visible = 0;
 	rows.forEach((row) => {
-		const statusVisible = checkedStatuses.includes(row.getAttribute('data-status'));
-		const isUaBypass = row.getAttribute('data-ua-bypass') === '1';
-		const isIpBypass = row.getAttribute('data-ip-bypass') === '1';
-		const isHostPortBypass = row.getAttribute('data-host-port-bypass') === '1';
-		const passesStatus = statusVisible || (isUaBypass && uaFilterOn) || (isIpBypass && ipFilterOn) || (isHostPortBypass && hostPortFilterOn);
+		const passesStatus = shouldShowResultRow(
+			{
+				status: row.getAttribute('data-status'),
+				isUaBypass: row.getAttribute('data-ua-bypass') === '1',
+				isIpBypass: row.getAttribute('data-ip-bypass') === '1',
+				isHostPortBypass: row.getAttribute('data-host-port-bypass') === '1',
+			},
+			filterState,
+		);
 		const passesSearch = !term || row.textContent.toLowerCase().includes(term);
 		if (passesStatus && passesSearch) {
 			row.style.display = '';
@@ -2514,7 +2611,8 @@ function filterResultsTableByStatus() {
 }
 
 // Sortable results columns. Reorders the tbody rows in place; type 'num'
-// strips units (ms) so Status and Response Time sort numerically.
+// prefers data-sort-value when present (so bypassed rows sort by effective status)
+// and otherwise strips units (ms).
 let vpSortState = { col: -1, dir: 1 };
 function sortResultsTable(col, type) {
 	const table = document.getElementById('resultsTable');
@@ -2526,14 +2624,16 @@ function sortResultsTable(col, type) {
 
 	const rows = Array.from(tbody.querySelectorAll('tr'));
 	rows.sort((a, b) => {
-		let av = a.children[col]?.textContent.trim() || '';
-		let bv = b.children[col]?.textContent.trim() || '';
+		const cellA = a.children[col];
+		const cellB = b.children[col];
+		let av = (type === 'num' && cellA?.getAttribute('data-sort-value')) || cellA?.textContent.trim() || '';
+		let bv = (type === 'num' && cellB?.getAttribute('data-sort-value')) || cellB?.textContent.trim() || '';
 		if (type === 'num') {
-			av = parseFloat(av.replace(/[^\d.-]/g, '')) || 0;
-			bv = parseFloat(bv.replace(/[^\d.-]/g, '')) || 0;
+			av = parseFloat(String(av).replace(/[^\d.-]/g, '')) || 0;
+			bv = parseFloat(String(bv).replace(/[^\d.-]/g, '')) || 0;
 			return (av - bv) * dir;
 		}
-		return av.localeCompare(bv) * dir;
+		return String(av).localeCompare(String(bv)) * dir;
 	});
 	rows.forEach((r) => tbody.appendChild(r));
 
@@ -2633,7 +2733,7 @@ async function downloadSarifReport(body, fallbackFilename) {
 }
 
 function exportAsSARIF(session) {
-	const body = { targetUrl: session.url, results: session.results, startTimeUtc: session.startTime, endTimeUtc: session.endTime };
+	const body = { targetUrl: session.url, results: stripExchangeFromResults(session.results), startTimeUtc: session.startTime, endTimeUtc: session.endTime };
 	if (latestReverseEngineering && latestReverseEngineering.url === session.url) {
 		body.reverseEngineering = latestReverseEngineering.report;
 	}
@@ -2643,6 +2743,7 @@ function exportAsSARIF(session) {
 function exportAsJSON(session, includeAnalysis) {
 	const exportData = {
 		...session,
+		results: stripExchangeFromResults(session.results),
 		exportedAt: new Date().toISOString(),
 		version: '1.0.0',
 	};
@@ -3650,7 +3751,7 @@ function exportBatchResults(format = 'json') {
 		// One run per scanned URL; URLs whose scan failed have no results to report.
 		const targets = currentBatchJob.results
 			.filter((r) => r.success && Array.isArray(r.results))
-			.map((r) => ({ targetUrl: r.url, results: r.results, startTimeUtc: r.startTime, endTimeUtc: r.timestamp }));
+			.map((r) => ({ targetUrl: r.url, results: stripExchangeFromResults(r.results), startTimeUtc: r.startTime, endTimeUtc: r.timestamp }));
 		if (targets.length === 0) {
 			alert('No successful batch results to export');
 			return;
@@ -3663,7 +3764,9 @@ function exportBatchResults(format = 'json') {
 	const summary = generateBatchSummary(currentBatchJob.results);
 	const exportData = {
 		summary,
-		results: currentBatchJob.results,
+		results: currentBatchJob.results.map((r) =>
+			Array.isArray(r.results) ? { ...r, results: stripExchangeFromResults(r.results) } : r,
+		),
 		exportedAt: new Date().toISOString(),
 		version: '1.0.0',
 	};
@@ -3877,7 +3980,435 @@ async function submitScheduleSubscription(event) {
 	}
 }
 
+function inspectorClearNode(el) {
+	if (!el) return;
+	while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+function inspectorSetVisible(el, visible) {
+	if (!el) return;
+	if (el.classList && typeof el.classList.toggle === 'function') {
+		el.classList.toggle('d-none', !visible);
+		return;
+	}
+	const classes = String(el.className || '').split(/\s+/).filter(Boolean).filter((c) => c !== 'd-none');
+	if (!visible) classes.push('d-none');
+	el.className = classes.join(' ');
+}
+
+function inspectorBindCopyButton(btn, getText, defaultLabel) {
+	if (!btn) return;
+	btn.textContent = defaultLabel;
+	btn.onclick = function () {
+		const text = getText();
+		if (!text || typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+			return;
+		}
+		navigator.clipboard.writeText(text).then(function () {
+			btn.textContent = '✓ Copied';
+			setTimeout(function () {
+				btn.textContent = defaultLabel;
+			}, 1500);
+		}).catch(function () {});
+	};
+}
+
+/**
+ * Opens the HTTP Exchange & curl Inspector modal for a single AuditResultItem.
+ * Uses strictly textContent + createElement (never innerHTML) so reflected XSS
+ * payloads in requests, headers, or response bodies can never execute.
+ */
+function openRequestInspector(item, options) {
+	if (!item || typeof document === 'undefined') return;
+	const modalEl = document.getElementById('requestInspectorModal');
+	if (!modalEl) return;
+
+	const opts = options || {};
+	const falsePositiveMode = Boolean(opts.falsePositiveMode);
+	const followRedirect = Boolean(opts.followRedirect);
+	const targetUrl = opts.targetUrl || '';
+	const eff = getEffectiveDisplayStatus(item, falsePositiveMode);
+	const variants = buildInspectorVariants(item, { targetUrl, falsePositiveMode });
+
+	const titleEl = document.getElementById('requestInspectorTitle');
+	if (titleEl) {
+		titleEl.textContent = `${String(item.method || 'GET')} · ${String(item.category || 'Request')}`;
+	}
+
+	const statusBadge = document.getElementById('inspectorStatusBadge');
+	if (statusBadge) {
+		if (eff.bypassed) {
+			statusBadge.textContent = `${item.status} → ${eff.status} (BYPASS)`;
+			statusBadge.className = 'badge bg-danger';
+		} else {
+			const statusClass = getStatusClass(eff.status, eff.isRedirect, falsePositiveMode);
+			statusBadge.textContent = String(eff.status ?? '');
+			statusBadge.className = `badge ${statusClass}`;
+		}
+	}
+
+	const metaEl = document.getElementById('inspectorMeta');
+	const urlValueEl = document.createElement('code');
+	urlValueEl.className = 'inspector-meta-value';
+
+	if (metaEl) {
+		inspectorClearNode(metaEl);
+
+		const addMetaRow = function (label, valueNode) {
+			const row = document.createElement('div');
+			row.className = 'inspector-meta-row';
+			const keyEl = document.createElement('span');
+			keyEl.className = 'inspector-meta-label';
+			keyEl.textContent = label;
+			row.appendChild(keyEl);
+			row.appendChild(valueNode);
+			metaEl.appendChild(row);
+		};
+
+		addMetaRow('URL', urlValueEl);
+
+		const payloadEl = document.createElement('code');
+		payloadEl.className = 'inspector-meta-value';
+		payloadEl.textContent = String(item.payload ?? '');
+		addMetaRow('Payload', payloadEl);
+
+		const infoWrap = document.createElement('div');
+		infoWrap.className = 'd-flex flex-wrap align-items-center gap-2';
+
+		const rtSpan = document.createElement('span');
+		rtSpan.className = 'small text-muted';
+		rtSpan.textContent = `${item.responseTime || 0}ms`;
+		infoWrap.appendChild(rtSpan);
+
+		if (item.verdict) {
+			const verdictBadge = document.createElement('span');
+			verdictBadge.className = 'badge bg-secondary';
+			verdictBadge.textContent = String(item.verdict);
+			infoWrap.appendChild(verdictBadge);
+		}
+		if (!falsePositiveMode && item.severity && SEVERITY_STYLE[item.severity]) {
+			const sevBadge = document.createElement('span');
+			sevBadge.className = 'badge';
+			sevBadge.setAttribute('style', SEVERITY_STYLE[item.severity]);
+			sevBadge.textContent = String(item.severity).toUpperCase();
+			if (item.severityScore !== undefined) {
+				sevBadge.setAttribute('title', `Severity score ${Number(item.severityScore).toFixed(1)} / 10`);
+			}
+			infoWrap.appendChild(sevBadge);
+		}
+		const hits = falsePositiveMode ? [] : getBypassHits(item);
+		for (let i = 0; i < hits.length; i++) {
+			const hitBadge = document.createElement('span');
+			hitBadge.className = 'badge bg-danger';
+			hitBadge.textContent = `${hits[i].label} (${hits[i].status})`;
+			infoWrap.appendChild(hitBadge);
+		}
+		addMetaRow('Details', infoWrap);
+	}
+
+	const curlPre = document.getElementById('inspectorCurlPre');
+	const forceHttp11Checkbox = document.getElementById('inspectorForceHttp11');
+	const redactedNote = document.getElementById('inspectorRedactedNote');
+	const truncatedNote = document.getElementById('inspectorTruncatedNote');
+	const cacheNotice = document.getElementById('inspectorCacheNotice');
+	const cfNotice = document.getElementById('inspectorCloudflareNotice');
+	const reqNote = document.getElementById('inspectorReqNote');
+	const reqPre = document.getElementById('inspectorRequestPre');
+	const finalUrlNote = document.getElementById('inspectorFinalUrlNote');
+	const respPre = document.getElementById('inspectorResponsePre');
+	const variantWrap = document.getElementById('inspectorVariantWrap');
+	const variantList = document.getElementById('inspectorVariants');
+
+	let forceHttp11 = safeStorage.getItem('wafchecker_curlForceHttp11') !== '0';
+	let activeVariantIndex = 0;
+	let currentCurlText = '';
+	let currentReqText = '';
+	let currentRespText = '';
+	const variantButtons = [];
+
+	const renderVariant = function (index) {
+		const v = variants[index];
+		if (!v) return;
+		activeVariantIndex = index;
+
+		for (let i = 0; i < variantButtons.length; i++) {
+			const isActive = i === index;
+			variantButtons[i].setAttribute('aria-selected', isActive ? 'true' : 'false');
+			variantButtons[i].className = isActive
+				? (variants[i].isBypass ? 'btn btn-sm btn-danger inspector-variant-btn active' : 'btn btn-sm btn-primary inspector-variant-btn active')
+				: (variants[i].isBypass ? 'btn btn-sm btn-outline-danger inspector-variant-btn' : 'btn btn-sm btn-outline-secondary inspector-variant-btn');
+		}
+
+		urlValueEl.textContent = String((v.exchange && v.exchange.request && v.exchange.request.url) || '');
+
+		currentCurlText = buildCurlCommand(v.exchange, { followRedirect, forceHttp11 });
+		if (curlPre) curlPre.textContent = currentCurlText;
+		if (redactedNote) {
+			const hasRedacted = currentCurlText.indexOf('[REDACTED]') !== -1 || currentCurlText.indexOf('%5BREDACTED%5D') !== -1;
+			redactedNote.style.display = hasRedacted ? '' : 'none';
+		}
+		if (truncatedNote) {
+			const reqObj = (v.exchange && v.exchange.request) || {};
+			const truncParts = [];
+			if (reqObj.headersTruncated) truncParts.push('headers');
+			if (reqObj.bodyTruncated) truncParts.push('body');
+			if (truncParts.length > 0) {
+				truncatedNote.textContent = `Warning: curl command is incomplete because captured request ${truncParts.join(' and ')} were truncated.`;
+				truncatedNote.style.display = '';
+			} else {
+				truncatedNote.textContent = '';
+				truncatedNote.style.display = 'none';
+			}
+		}
+
+		if (cacheNotice) {
+			const variantCacheHit = v.cacheHit || (v.exchange && v.exchange.response ? detectCacheHit(v.exchange.response.headers) : undefined);
+			if (variantCacheHit && variantCacheHit.hit) {
+				const agePart = variantCacheHit.ageSeconds ? `, age ${variantCacheHit.ageSeconds}s` : '';
+				cacheNotice.textContent = `📦 Served from CDN cache (${variantCacheHit.indicator}${agePart}). This response came from an edge cache and may not have reached the origin server — verify on an uncached path or with a cache-busting query parameter.`;
+				inspectorSetVisible(cacheNotice, true);
+			} else {
+				cacheNotice.textContent = '';
+				inspectorSetVisible(cacheNotice, false);
+			}
+		}
+
+		if (cfNotice) {
+			if (isCloudflareTarget(item, v)) {
+				const httpNote = forceHttp11
+					? 'The command uses --http1.1 to match the scanner; for direct testing without Worker edge effects, use @waf-checker/cli.'
+					: 'Note: --http1.1 is disabled, so curl may negotiate HTTP/2; for direct testing without Worker edge effects, use @waf-checker/cli.';
+				cfNotice.textContent = `ℹ️ Cloudflare target: when hosted on Cloudflare Workers, the Web UI sends HTTP/1.1 subrequests from a Cloudflare edge IP, so a local curl may receive a different status due to TLS/JA4 fingerprint, client IP/ASN, or Worker-to-Cloudflare routing. ${httpNote}`;
+				inspectorSetVisible(cfNotice, true);
+			} else {
+				cfNotice.textContent = '';
+				inspectorSetVisible(cfNotice, false);
+			}
+		}
+
+		currentReqText = formatRawHttpRequest(v.exchange.request);
+		if (reqPre) reqPre.textContent = currentReqText;
+		if (reqNote) {
+			const notes = [];
+			if (!v.captured) {
+				notes.push('Synthesized from scan metadata (live exchange was not captured).');
+			}
+			if (v.exchange.request && v.exchange.request.originIpOverride) {
+				notes.push(`Origin IP override: ${v.exchange.request.originIpOverride} (via --resolve).`);
+			}
+			if (notes.length > 0) {
+				reqNote.textContent = notes.join(' ');
+				reqNote.style.display = '';
+			} else {
+				reqNote.textContent = '';
+				reqNote.style.display = 'none';
+			}
+		}
+
+		if (v.captured) {
+			currentRespText = formatRawHttpResponse(v.exchange.response);
+		} else {
+			currentRespText = 'Response body/headers were not captured for this result.';
+		}
+		if (respPre) respPre.textContent = currentRespText;
+		if (finalUrlNote) {
+			const finalUrl = v.captured && v.exchange.response && v.exchange.response.finalUrl;
+			if (finalUrl && finalUrl !== v.exchange.request.url) {
+				finalUrlNote.textContent = `Final URL: ${finalUrl}`;
+				finalUrlNote.style.display = '';
+			} else {
+				finalUrlNote.textContent = '';
+				finalUrlNote.style.display = 'none';
+			}
+		}
+	};
+
+	if (variantWrap && variantList) {
+		inspectorClearNode(variantList);
+		if (variants.length > 1) {
+			variantWrap.style.display = '';
+			for (let i = 0; i < variants.length; i++) {
+				const v = variants[i];
+				const btn = document.createElement('button');
+				btn.type = 'button';
+				btn.setAttribute('role', 'tab');
+				btn.textContent = v.isBypass ? `${v.label} (${v.status})` : v.label;
+				(function (idx) {
+					btn.addEventListener('click', function () {
+						renderVariant(idx);
+					});
+				})(i);
+				variantButtons.push(btn);
+				variantList.appendChild(btn);
+			}
+		} else {
+			variantWrap.style.display = 'none';
+		}
+	}
+
+	if (forceHttp11Checkbox) {
+		forceHttp11Checkbox.checked = forceHttp11;
+		forceHttp11Checkbox.onchange = function () {
+			forceHttp11 = Boolean(forceHttp11Checkbox.checked);
+			safeStorage.setItem('wafchecker_curlForceHttp11', forceHttp11 ? '1' : '0');
+			renderVariant(activeVariantIndex);
+		};
+	}
+
+	renderVariant(0);
+
+	inspectorBindCopyButton(document.getElementById('inspectorCopyCurlBtn'), () => currentCurlText, '📋 Copy curl');
+	inspectorBindCopyButton(document.getElementById('inspectorCopyReqBtn'), () => currentReqText, '📋 Copy');
+	inspectorBindCopyButton(document.getElementById('inspectorCopyRespBtn'), () => currentRespText, '📋 Copy');
+
+	if (typeof bootstrap !== 'undefined' && bootstrap.Modal) {
+		const modal = typeof bootstrap.Modal.getOrCreateInstance === 'function'
+			? bootstrap.Modal.getOrCreateInstance(modalEl)
+			: new bootstrap.Modal(modalEl);
+		modal.show();
+	}
+}
+
+let helpTipListenerAttached = false;
+let lastHelpTriggerEl = null;
+
+function appendHelpTipButton(formCheck, kind, key, doc) {
+	if (!formCheck || !doc || typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+	if (formCheck.querySelector && formCheck.querySelector('.help-tip-btn')) return;
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	if (typeof btn.setAttribute === 'function') {
+		btn.setAttribute('type', 'button');
+		btn.setAttribute('data-help-kind', kind);
+		btn.setAttribute('data-help-key', key);
+		btn.setAttribute('aria-label', `Details about ${String(doc.title || key)}`);
+		btn.setAttribute('title', 'What does this do?');
+	}
+	btn.className = 'help-tip-btn';
+	btn.textContent = '?';
+	if (typeof formCheck.appendChild === 'function') {
+		formCheck.appendChild(btn);
+	}
+}
+
+function attachHelpButtons() {
+	if (typeof document === 'undefined') return;
+	if (typeof SETTING_HELP_DOCS !== 'undefined' && SETTING_HELP_DOCS && typeof document.getElementById === 'function') {
+		Object.keys(SETTING_HELP_DOCS).forEach((id) => {
+			const el = document.getElementById(id);
+			if (!el) return;
+			const formCheck = typeof el.closest === 'function' ? el.closest('.form-check') : el.parentElement;
+			appendHelpTipButton(formCheck, 'setting', id, SETTING_HELP_DOCS[id]);
+		});
+	}
+	if (
+		typeof CATEGORY_HELP_DOCS !== 'undefined' &&
+		typeof getHelpDoc === 'function' &&
+		typeof document.querySelectorAll === 'function'
+	) {
+		const categoryCheckboxes = document.querySelectorAll('#categoryCheckboxes input[type=checkbox]');
+		categoryCheckboxes.forEach((cb) => {
+			const doc = getHelpDoc('category', cb.value);
+			if (!doc) return;
+			const formCheck = typeof cb.closest === 'function' ? cb.closest('.form-check') : cb.parentElement;
+			appendHelpTipButton(formCheck, 'category', cb.value, doc);
+		});
+	}
+}
+
+function openHelpModal(kind, key, triggerEl) {
+	if (typeof document === 'undefined' || typeof getHelpDoc !== 'function') return false;
+	const doc = getHelpDoc(kind, key);
+	if (!doc) return false;
+	const modalEl = document.getElementById('helpDetailModal');
+	if (!modalEl) return false;
+
+	lastHelpTriggerEl =
+		triggerEl ||
+		(document.activeElement && typeof document.activeElement.focus === 'function' ? document.activeElement : null);
+
+	if (!modalEl.__helpFocusRestoreBound && typeof modalEl.addEventListener === 'function') {
+		modalEl.addEventListener('hidden.bs.modal', function () {
+			const target = lastHelpTriggerEl;
+			lastHelpTriggerEl = null;
+			if (target && typeof target.focus === 'function' && target.isConnected !== false) {
+				target.focus();
+			}
+		});
+		modalEl.__helpFocusRestoreBound = true;
+	}
+
+	const titleEl = document.getElementById('helpDetailTitle');
+	if (titleEl) titleEl.textContent = String(doc.title || '');
+
+	const badgeEl = document.getElementById('helpDetailBadge');
+	if (badgeEl) {
+		const badgeText = typeof formatHelpBadge === 'function' ? formatHelpBadge(doc) : String(doc.section || '');
+		badgeEl.textContent = badgeText;
+		if (badgeEl.style) badgeEl.style.display = badgeText ? '' : 'none';
+	}
+
+	const summaryEl = document.getElementById('helpDetailSummary');
+	if (summaryEl) summaryEl.textContent = String(doc.summary || '');
+
+	const howEl = document.getElementById('helpDetailHow');
+	if (howEl) howEl.textContent = String(doc.details || '');
+
+	const examplesWrap = document.getElementById('helpDetailExamplesWrap');
+	const examplesEl = document.getElementById('helpDetailExamples');
+	if (examplesEl) {
+		inspectorClearNode(examplesEl);
+		const examples = Array.isArray(doc.examples) ? doc.examples : [];
+		for (let i = 0; i < examples.length; i++) {
+			const codeEl = document.createElement('code');
+			codeEl.textContent = String(examples[i]);
+			examplesEl.appendChild(codeEl);
+		}
+		if (examplesWrap && examplesWrap.style) {
+			examplesWrap.style.display = examples.length > 0 ? '' : 'none';
+		}
+	} else if (examplesWrap && examplesWrap.style) {
+		examplesWrap.style.display = 'none';
+	}
+
+	const noteWrap = document.getElementById('helpDetailNoteWrap');
+	const noteEl = document.getElementById('helpDetailNote');
+	if (doc.note) {
+		if (noteEl) noteEl.textContent = String(doc.note);
+		if (noteWrap && noteWrap.style) noteWrap.style.display = '';
+	} else {
+		if (noteEl) noteEl.textContent = '';
+		if (noteWrap && noteWrap.style) noteWrap.style.display = 'none';
+	}
+
+	if (typeof bootstrap !== 'undefined' && bootstrap.Modal) {
+		const modal =
+			typeof bootstrap.Modal.getOrCreateInstance === 'function'
+				? bootstrap.Modal.getOrCreateInstance(modalEl)
+				: new bootstrap.Modal(modalEl);
+		modal.show();
+	}
+	return true;
+}
+
+function handleHelpTipClick(e) {
+	const target = e && e.target;
+	if (!target || typeof target.closest !== 'function') return false;
+	const btn = target.closest('button.help-tip-btn');
+	if (!btn) return false;
+	if (typeof e.preventDefault === 'function') e.preventDefault();
+	if (typeof e.stopPropagation === 'function') e.stopPropagation();
+	const kind = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-help-kind') : btn.dataset && btn.dataset.helpKind;
+	const key = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-help-key') : btn.dataset && btn.dataset.helpKey;
+	openHelpModal(kind, key, btn);
+	return true;
+}
+
 if (typeof window !== 'undefined') {
 	window.showScheduleModal = showScheduleModal;
 	window.submitScheduleSubscription = submitScheduleSubscription;
+	window.openRequestInspector = openRequestInspector;
+	window.attachHelpButtons = attachHelpButtons;
+	window.openHelpModal = openHelpModal;
+	window.handleHelpTipClick = handleHelpTipClick;
 }

@@ -26,6 +26,16 @@ All packages are thoroughly tested with automated unit, integration, property-ba
 - Sends requests with attack payloads (in parameters, headers, or as file paths).
 - Color-coded terminal and web results: 🟢 403/BLOCKED = blocked, 🔴 2xx/5xx = potential bypass, 🟠 3xx = redirect.
 - Results displayed in a filterable table with details for each payload.
+- Subtle inline **`?`** help buttons next to every attack category and scan setting in the Web UI open a modal explaining what each check sends, how it behaves, concrete payload examples, and runtime caveats.
+
+### 🔎 Effective Bypass Status & Request/`curl` Inspector (Web UI)
+- **Effective bypass status in the table:** When a **User-Agent**, **IP header**, or **Host:port** bypass succeeds against an initially blocked request, the Web UI results table, summary bars, status filters, sorting, and category highlights show the **effective bypass status** (for example, red **`200`** with **`was 403`** underneath) instead of a green `403`, and remove `payload-green` from the payload.
+- **API & exports keep baseline status:** JSON, SARIF, virtual-patch exports, and the REST API still return the original baseline `AuditResultItem.status` (e.g. `403`) alongside `userAgentBypass` / `ipHeaderBypass` / `hostPortBypass` so stats, diffing, retest, SARIF, and JUnit semantics remain unchanged. Web UI exports (JSON, SARIF, and virtual-patch requests) strip captured `exchange` snapshots before exporting or POSTing back to the Worker.
+- **Request/Response & `curl` inspector:** Click any row or its **🔍 Inspect** button to open a modal showing the raw HTTP request, raw HTTP response, and a shell-safe `curl` command (with `--http1.1` enabled by default to match the scanner's HTTP/1.1 requests and a persistent **Force --http1.1** toggle to let `curl` negotiate HTTP/2, `-g` to disable globbing on `[]`/`{}`, `-I` for `HEAD` requests, `--path-as-is` for traversal/encoded-slash paths, `--resolve` for Origin IP Override, and ANSI-C `\x27` quoting when control characters appear). For bypassed rows, the inspector opens on the primary bypass hit by default and lets you switch between all bypass hits and the initial blocked request.
+- **CDN Cache HIT detection:** Responses served from a CDN or reverse-proxy cache (`cf-cache-status`, `x-cache`, RFC 9211 `cache-status`, `x-cache-hits`, or positive `age` without an explicit non-HIT status) carry `cacheHit` metadata and display a **📦 Cache HIT** badge in the table (with a notice in the inspector). Regular cached `exposed`/`passed` findings drop in severity by 3.0 (floor 1.0); allow-list bypasses remain `critical` (9.5) even on a Cache HIT (the `403 → 200` transition proves the WAF was bypassed before cache), and Open Redirect findings stay unchanged (6.0).
+- **Cloudflare Worker note:** When inspecting a target detected as Cloudflare (`wafType`), the inspector notes that when hosted on Cloudflare Workers, the Web UI sends HTTP/1.1 subrequests from a Cloudflare edge IP (which can differ from a local `curl` due to TLS/JA4 fingerprint, client IP/ASN, or Worker-to-Cloudflare routing) and points to `@waf-checker/cli` for direct testing without Worker edge effects.
+- **Redaction & truncation:** Sensitive headers (exact list plus pattern matching for `token`, `secret`, `key`, `auth`, `session`, `password`, `cookie`, `credential`, etc.), URL-bearing headers (`Location`, `Content-Location`, `Referer`, `Refresh`, `Link`), URL query/fragment secrets, and sensitive JSON/form body keys are redacted before truncation (`2048` body chars, `50` headers, `512` chars per header value). Extracted request secrets are scrubbed from captured headers and bodies, and truncation warnings are shown next to `curl` whenever request headers or body were trimmed.
+- **DNS resolution note:** `isValidTargetUrl` validates URL strings and literal IP ranges rather than resolving DNS; if you self-host the Worker inside an internal network, a hostname resolving to an internal IP could return up to `2048` characters of response body when `?includeExchange=1` is enabled.
 
 ### 🕵️ WAF Reverse Engineering & CRS Matrix (`--reverse`)
 - **OWASP Core Rule Set (CRS v3/v4) Mapping**: Audits active vs disabled rule IDs (`920xxx`, `921xxx`, `930xxx`, `931xxx`, `932xxx`, `933xxx`, `934xxx`, `941xxx`, `942xxx`, `943xxx`, `944xxx`) with Paranoia Levels (PL1-PL4).
@@ -53,7 +63,7 @@ All packages are thoroughly tested with automated unit, integration, property-ba
 - **Web UI Remediation Studio**: Interactive dashboard modal with live previews across all vendors, 1-click clipboard copy, format toggles, and file export.
 
 ### 🎯 Severity & Fix-First Priorities
-- Every finding gets a `severity` (`critical` / `high` / `medium` / `low`) and a 0-10 `severityScore`: the category's impact tier (the same one SARIF uses), raised when the origin answered with content (`exposed`) and lowered when it served nothing (404/5xx). A payload bypass alone never reaches critical; a User-Agent / IP-header allow-list bypass does, because it lets every blocked request through.
+- Every finding gets a `severity` (`critical` / `high` / `medium` / `low`) and a 0-10 `severityScore`: the category's impact tier (the same one SARIF uses), raised when the origin answered with content (`exposed`) and lowered when it served nothing (404/5xx). A payload bypass alone never reaches critical; an allow-list bypass (User-Agent / IP-header / Host:port) remains `critical` (9.5) even on a CDN cache hit because the `403 → 200` transition proves the WAF was bypassed before cache. Regular cached `exposed`/`passed` findings drop by 3.0 (floor 1.0), while Open Redirect stays unchanged (6.0).
 - Findings are grouped into a short **Fix First** list (category × kind, most severe first) with what to do about each: in the CLI summary, the Markdown report, the JSON report/`--json` (`priorities`), and the Web UI (panel + per-row badges). `summary.findingsBySeverity` counts findings per level.
 
 ### Attack Categories (28 total)
@@ -510,6 +520,9 @@ The Cloudflare Worker exposes a public REST API consumed by scanners and fuzzers
 
 - **Self-Scan Refusal (HTTP 422)**:
   Refuses accidental self-scans targeting the service infrastructure with `{ "error": "self-scan refused", "code": "SELF_SCAN_REFUSED" }`.
+
+- **Optional HTTP Exchange Snapshots (`?includeExchange=1` on `/api/check`)**:
+  Defaults to `0` (omitted) to keep responses compact for `/api/audit`, cron monitoring, and the CLI. When set to `1`, each `AuditResultItem` and bypass hit includes a redacted `exchange` object (`request` and `response`, capped at `2048` body chars / `50` headers / `512` header value chars, with `bodyTruncated` / `headersTruncated` flags). `AuditResultItem.status` always stays the baseline request status. Note that `isValidTargetUrl` validates URL strings / IP literals rather than DNS resolution, so in an internal-network deployment a hostname resolving internally could return up to `2048` characters of response body with `includeExchange=1`.
 
 ---
 
