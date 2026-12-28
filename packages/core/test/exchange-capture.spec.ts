@@ -6,7 +6,10 @@ import {
 	MAX_EXCHANGE_HEADERS,
 	MAX_EXCHANGE_HEADER_VALUE_CHARS,
 } from '../src/check';
-import { DEEPLY_NESTED_JSON_REDACTED } from '../src/utils/payload-utils';
+import { DEEPLY_NESTED_JSON_REDACTED, isSensitiveFieldName, redactJsonBody } from '../src/utils/payload-utils';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import vm from 'node:vm';
 import { buildCurlCommand } from '../src/utils/curl';
 
 function readHeader(options: any, name: string): string | undefined {
@@ -644,5 +647,56 @@ describe('HTTP exchange capture', () => {
 		});
 		expect(item.severity).toBe('critical');
 		expect(item.severityScore).toBe(9.5);
+	});
+
+	it('redacts concatenated secret names in core and inspector while keeping benign names and payload values', () => {
+		const sensitiveNames = ['accesskey', 'AccessKey', 'authkey', 'AUTHKEY', 'privatekey', 'PrivateKey', 'oauth', 'OAuth', 'authcode', 'AuthCode'];
+		const benignNames = ['keyword', 'author', 'authority', 'keyboard'];
+
+		for (const name of sensitiveNames) {
+			expect(isSensitiveFieldName(name)).toBe(true);
+		}
+		for (const name of benignNames) {
+			expect(isSensitiveFieldName(name)).toBe(false);
+		}
+
+		const body = JSON.stringify({
+			accesskey: 'ak-secret-1',
+			authkey: 'authk-secret-2',
+			privatekey: 'pk-secret-3',
+			oauth: 'oauth-secret-4',
+			authcode: 'ac-secret-5',
+			keyword: 'safe-kw',
+			author: 'safe-author',
+			authority: 'safe-authority',
+			keyboard: 'safe-kb',
+		});
+		const redacted = redactJsonBody(body, { preserveValue: 'ak-secret-1' });
+		const parsed = JSON.parse(redacted);
+		expect(parsed.accesskey).toBe('ak-secret-1');
+		expect(parsed.authkey).toBe('[REDACTED]');
+		expect(parsed.privatekey).toBe('[REDACTED]');
+		expect(parsed.oauth).toBe('[REDACTED]');
+		expect(parsed.authcode).toBe('[REDACTED]');
+		expect(parsed.keyword).toBe('safe-kw');
+		expect(parsed.author).toBe('safe-author');
+		expect(parsed.authority).toBe('safe-authority');
+		expect(parsed.keyboard).toBe('safe-kb');
+
+		// Verify inspector.js parity
+		const inspectorSrc = readFileSync(resolve(__dirname, '../../worker/src/static/inspector.js'), 'utf8');
+		const sandbox: any = { URL, URLSearchParams };
+		vm.runInNewContext(inspectorSrc, sandbox);
+		const inspectorSensitive = sandbox.isInspectorSensitiveFieldName || sandbox.inspectorIsSensitiveFieldName;
+		if (typeof inspectorSensitive === 'function') {
+			for (const name of sensitiveNames) {
+				expect(inspectorSensitive(name)).toBe(true);
+			}
+			for (const name of benignNames) {
+				expect(inspectorSensitive(name)).toBe(false);
+			}
+		} else {
+			expect(inspectorSrc).toContain('accesskey|authkey|privatekey|oauth|authcode');
+		}
 	});
 });

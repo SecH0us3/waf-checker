@@ -23,7 +23,7 @@ var INSPECTOR_MAX_JSON_REDACT_DEPTH = 64;
 var INSPECTOR_DEEPLY_NESTED_JSON_REDACTED = '[REDACTED: deeply nested JSON]';
 
 var INSPECTOR_SENSITIVE_NAME_PATTERN =
-	/(?:token|secret|session|password|passwd|cookie|credential|csrf|xsrf|jwt|bearer|signature|apikey|authorization|authenticate|(?:^|[-_])(?:key|auth|pwd|pass|sid|sess)(?:$|[-_]))/i;
+	/(?:token|secret|session|password|passwd|cookie|credential|csrf|xsrf|jwt|bearer|signature|apikey|accesskey|authkey|privatekey|oauth|authcode|authorization|authenticate|(?:^|[-_])(?:key|auth|pwd|pass|sid|sess)(?:$|[-_]))/i;
 
 var INSPECTOR_SENSITIVE_CAMEL_PATTERN = /(?:[a-z0-9](?:Key|Auth)(?:$|[^a-z])|^auth[A-Z])/;
 
