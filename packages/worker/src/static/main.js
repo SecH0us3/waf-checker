@@ -595,6 +595,7 @@ function renderCategoryCheckboxes() {
 	if (!container) return;
 	const existingCheckboxes = container.querySelectorAll ? container.querySelectorAll('input[type=checkbox]') : [];
 	if (existingCheckboxes.length === PAYLOAD_CATEGORIES.length) {
+		attachHelpButtons();
 		return;
 	}
 	container.innerHTML = '';
@@ -607,6 +608,7 @@ function renderCategoryCheckboxes() {
       <label class="form-check-label" for="${id}">${cat}</label>`;
 		container.appendChild(div);
 	});
+	attachHelpButtons();
 }
 
 function highlightCategoryCheckboxesByResults(results, falsePositiveMode = false) {
@@ -2436,6 +2438,11 @@ function initApp() {
 		});
 	}
 	renderCategoryCheckboxes();
+	attachHelpButtons();
+	if (!helpTipListenerAttached && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+		document.addEventListener('click', handleHelpTipClick);
+		helpTipListenerAttached = true;
+	}
 	// --- Select all/deselect all buttons ---
 	const selectAllBtn = document.getElementById('selectAllCategoriesBtn');
 	const deselectAllBtn = document.getElementById('deselectAllCategoriesBtn');
@@ -4262,8 +4269,146 @@ function openRequestInspector(item, options) {
 	}
 }
 
+let helpTipListenerAttached = false;
+let lastHelpTriggerEl = null;
+
+function appendHelpTipButton(formCheck, kind, key, doc) {
+	if (!formCheck || !doc || typeof document === 'undefined' || typeof document.createElement !== 'function') return;
+	if (formCheck.querySelector && formCheck.querySelector('.help-tip-btn')) return;
+	const btn = document.createElement('button');
+	btn.type = 'button';
+	if (typeof btn.setAttribute === 'function') {
+		btn.setAttribute('type', 'button');
+		btn.setAttribute('data-help-kind', kind);
+		btn.setAttribute('data-help-key', key);
+		btn.setAttribute('aria-label', `Details about ${String(doc.title || key)}`);
+		btn.setAttribute('title', 'What does this do?');
+	}
+	btn.className = 'help-tip-btn';
+	btn.textContent = '?';
+	if (typeof formCheck.appendChild === 'function') {
+		formCheck.appendChild(btn);
+	}
+}
+
+function attachHelpButtons() {
+	if (typeof document === 'undefined') return;
+	if (typeof SETTING_HELP_DOCS !== 'undefined' && SETTING_HELP_DOCS && typeof document.getElementById === 'function') {
+		Object.keys(SETTING_HELP_DOCS).forEach((id) => {
+			const el = document.getElementById(id);
+			if (!el) return;
+			const formCheck = typeof el.closest === 'function' ? el.closest('.form-check') : el.parentElement;
+			appendHelpTipButton(formCheck, 'setting', id, SETTING_HELP_DOCS[id]);
+		});
+	}
+	if (
+		typeof CATEGORY_HELP_DOCS !== 'undefined' &&
+		typeof getHelpDoc === 'function' &&
+		typeof document.querySelectorAll === 'function'
+	) {
+		const categoryCheckboxes = document.querySelectorAll('#categoryCheckboxes input[type=checkbox]');
+		categoryCheckboxes.forEach((cb) => {
+			const doc = getHelpDoc('category', cb.value);
+			if (!doc) return;
+			const formCheck = typeof cb.closest === 'function' ? cb.closest('.form-check') : cb.parentElement;
+			appendHelpTipButton(formCheck, 'category', cb.value, doc);
+		});
+	}
+}
+
+function openHelpModal(kind, key, triggerEl) {
+	if (typeof document === 'undefined' || typeof getHelpDoc !== 'function') return false;
+	const doc = getHelpDoc(kind, key);
+	if (!doc) return false;
+	const modalEl = document.getElementById('helpDetailModal');
+	if (!modalEl) return false;
+
+	lastHelpTriggerEl =
+		triggerEl ||
+		(document.activeElement && typeof document.activeElement.focus === 'function' ? document.activeElement : null);
+
+	if (!modalEl.__helpFocusRestoreBound && typeof modalEl.addEventListener === 'function') {
+		modalEl.addEventListener('hidden.bs.modal', function () {
+			const target = lastHelpTriggerEl;
+			lastHelpTriggerEl = null;
+			if (target && typeof target.focus === 'function' && target.isConnected !== false) {
+				target.focus();
+			}
+		});
+		modalEl.__helpFocusRestoreBound = true;
+	}
+
+	const titleEl = document.getElementById('helpDetailTitle');
+	if (titleEl) titleEl.textContent = String(doc.title || '');
+
+	const badgeEl = document.getElementById('helpDetailBadge');
+	if (badgeEl) {
+		const badgeText = typeof formatHelpBadge === 'function' ? formatHelpBadge(doc) : String(doc.section || '');
+		badgeEl.textContent = badgeText;
+		if (badgeEl.style) badgeEl.style.display = badgeText ? '' : 'none';
+	}
+
+	const summaryEl = document.getElementById('helpDetailSummary');
+	if (summaryEl) summaryEl.textContent = String(doc.summary || '');
+
+	const howEl = document.getElementById('helpDetailHow');
+	if (howEl) howEl.textContent = String(doc.details || '');
+
+	const examplesWrap = document.getElementById('helpDetailExamplesWrap');
+	const examplesEl = document.getElementById('helpDetailExamples');
+	if (examplesEl) {
+		inspectorClearNode(examplesEl);
+		const examples = Array.isArray(doc.examples) ? doc.examples : [];
+		for (let i = 0; i < examples.length; i++) {
+			const codeEl = document.createElement('code');
+			codeEl.textContent = String(examples[i]);
+			examplesEl.appendChild(codeEl);
+		}
+		if (examplesWrap && examplesWrap.style) {
+			examplesWrap.style.display = examples.length > 0 ? '' : 'none';
+		}
+	} else if (examplesWrap && examplesWrap.style) {
+		examplesWrap.style.display = 'none';
+	}
+
+	const noteWrap = document.getElementById('helpDetailNoteWrap');
+	const noteEl = document.getElementById('helpDetailNote');
+	if (doc.note) {
+		if (noteEl) noteEl.textContent = String(doc.note);
+		if (noteWrap && noteWrap.style) noteWrap.style.display = '';
+	} else {
+		if (noteEl) noteEl.textContent = '';
+		if (noteWrap && noteWrap.style) noteWrap.style.display = 'none';
+	}
+
+	if (typeof bootstrap !== 'undefined' && bootstrap.Modal) {
+		const modal =
+			typeof bootstrap.Modal.getOrCreateInstance === 'function'
+				? bootstrap.Modal.getOrCreateInstance(modalEl)
+				: new bootstrap.Modal(modalEl);
+		modal.show();
+	}
+	return true;
+}
+
+function handleHelpTipClick(e) {
+	const target = e && e.target;
+	if (!target || typeof target.closest !== 'function') return false;
+	const btn = target.closest('button.help-tip-btn');
+	if (!btn) return false;
+	if (typeof e.preventDefault === 'function') e.preventDefault();
+	if (typeof e.stopPropagation === 'function') e.stopPropagation();
+	const kind = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-help-kind') : btn.dataset && btn.dataset.helpKind;
+	const key = typeof btn.getAttribute === 'function' ? btn.getAttribute('data-help-key') : btn.dataset && btn.dataset.helpKey;
+	openHelpModal(kind, key, btn);
+	return true;
+}
+
 if (typeof window !== 'undefined') {
 	window.showScheduleModal = showScheduleModal;
 	window.submitScheduleSubscription = submitScheduleSubscription;
 	window.openRequestInspector = openRequestInspector;
+	window.attachHelpButtons = attachHelpButtons;
+	window.openHelpModal = openHelpModal;
+	window.handleHelpTipClick = handleHelpTipClick;
 }

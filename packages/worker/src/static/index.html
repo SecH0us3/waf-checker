@@ -40,7 +40,7 @@
 	<!-- Set initial icon -->
 	<div class="app-container">
 		<!-- Left Column: Payload Categories -->
-		<aside class="column-left scrollable-column p-3 border-end">
+		<aside class="column-left scrollable-column border-end">
 			<div class="d-flex align-items-center mb-3">
 				<a href="https://github.com/SecH0us3/waf-checker" target="_blank"
 					class="text-reset text-decoration-none d-flex me-2" title="View on GitHub">
@@ -924,10 +924,47 @@
 		</div>
 	</div>
 
+	<!-- Contextual Help Detail Modal -->
+	<div class="modal fade" id="helpDetailModal" tabindex="-1" aria-labelledby="helpDetailTitle" aria-hidden="true">
+		<div class="modal-dialog modal-dialog-centered">
+			<div class="modal-content">
+				<div class="modal-header">
+					<div class="d-flex align-items-center flex-wrap gap-2">
+						<h5 class="modal-title mb-0" id="helpDetailTitle">Details</h5>
+						<span id="helpDetailBadge" class="badge help-detail-badge"></span>
+					</div>
+					<button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+				</div>
+				<div class="modal-body help-detail-body">
+					<div>
+						<div class="help-detail-label">What it does</div>
+						<p id="helpDetailSummary" class="mb-0"></p>
+					</div>
+					<div>
+						<div class="help-detail-label">How it works</div>
+						<p id="helpDetailHow" class="mb-0"></p>
+					</div>
+					<div id="helpDetailExamplesWrap" style="display: none;">
+						<div class="help-detail-label">Examples</div>
+						<div id="helpDetailExamples" class="help-detail-examples"></div>
+					</div>
+					<div id="helpDetailNoteWrap" class="help-detail-note" style="display: none;">
+						<div class="help-detail-label">Note</div>
+						<p id="helpDetailNote" class="mb-0"></p>
+					</div>
+				</div>
+				<div class="modal-footer">
+					<button type="button" class="btn btn-sm btn-outline-secondary" data-bs-dismiss="modal">Close</button>
+				</div>
+			</div>
+		</div>
+	</div>
+
 	<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 	<script src="retest.js"></script>
 	<script src="origin-discovery.js"></script>
 	<script src="inspector.js"></script>
+	<script src="help-docs.js"></script>
 	<script src="main.js"></script>
 </body>
 
