@@ -6,6 +6,8 @@ import {
 	firstWAFSpecificVariant,
 	generateHTTPManipulationPayloads,
 	ADVANCED_PAYLOADS,
+	ADVANCED_CATEGORY_MAP,
+	getWafEvasionCategory,
 	generateEncodedPayloads,
 } from './advanced-payloads';
 import { HTTPManipulationOptions, HTTPManipulator } from './http-manipulation';
@@ -475,7 +477,12 @@ export async function sendRequest(
 
 		// Apply WAF-specific payload modifications if WAF is detected
 		// Use the first bypass variation for the detected WAF.
-		const finalPayload = detectedWAF && payload ? firstWAFSpecificVariant(detectedWAF, payload) : payload;
+		// Skip transformation when rawPayload is set so structured query/form strings
+		// (such as HPP `param=...&param=...` or `junk=...&param=...`) are not corrupted.
+		const finalPayload =
+			detectedWAF && payload && !options?.rawPayload
+				? firstWAFSpecificVariant(detectedWAF, payload)
+				: payload;
 		effectivePayload = finalPayload;
 
 		// Build the final URL: if it contains {PAYLOAD}, substitute directly;
@@ -1568,15 +1575,38 @@ export async function handleApiCheckWithEnvelope(
 		payloadSource = { ...payloadSource, ...ADVANCED_PAYLOADS };
 	}
 
-	const payloadEntries =
-		(categories && categories.length
-			? Object.entries(payloadSource).filter(([cat]) => categories.includes(cat))
-			: Object.entries(payloadSource)) as [string, any][];
-
 	// ParamCheck payloads expand into WAF-specific and encoding variations. Plan
 	// them once, up front, so the reported total counts exactly the requests the
 	// loop below makes.
 	const wafTypeForVariations = detectedWAF || (wafDetectionResult?.detected ? wafDetectionResult.wafType : undefined);
+
+	// When an explicit category filter is active (Web UI or CLI --categories) and
+	// useAdvancedPayloads is enabled, expand with the mapped ADVANCED_PAYLOADS
+	// categories plus the detected WAF vendor's evasion category (if any).
+	let effectiveCategories = categories && categories.length ? [...categories] : undefined;
+	if (effectiveCategories && useAdvancedPayloads) {
+		const expanded = new Set(effectiveCategories);
+		for (const cat of effectiveCategories) {
+			if (!Object.prototype.hasOwnProperty.call(ADVANCED_CATEGORY_MAP, cat)) continue;
+			const mapped = ADVANCED_CATEGORY_MAP[cat];
+			for (const advCat of mapped) {
+				if (Object.prototype.hasOwnProperty.call(payloadSource, advCat)) {
+					expanded.add(advCat);
+				}
+			}
+		}
+		const wafEvasionCat = getWafEvasionCategory(wafTypeForVariations);
+		if (wafEvasionCat && wafEvasionCat in payloadSource) {
+			expanded.add(wafEvasionCat);
+		}
+		effectiveCategories = [...expanded];
+	}
+
+	const payloadEntries = (
+		effectiveCategories && effectiveCategories.length
+			? Object.entries(payloadSource).filter(([cat]) => effectiveCategories!.includes(cat))
+			: Object.entries(payloadSource)
+	) as [string, any][];
 	const planParamVariations = (payload: string, category: string): string[] => {
 		const payloadVariations = [payload];
 
@@ -1821,11 +1851,23 @@ export async function handleApiCheckWithEnvelope(
 
 							const headersObj = customHeaders ? processCustomHeaders(customHeaders, currentPayload) : undefined;
 
-							if (httpManipulation?.enableParameterPollution) {
-								const pollutedPayloads = generateHTTPManipulationPayloads(currentPayload, 'pollution');
-								if (pollutedPayloads.length > 1) {
-									finalPayload = pollutedPayloads[1];
+							const usesTemplateOrPlaceholder =
+								url.includes('{PAYLOAD}') || ((finalMethod === 'POST' || finalMethod === 'PUT') && Boolean(payloadTemplate));
+							let taskSendOptions: (CheckExecutionOptions & { captureExchange?: boolean; rawPayload?: boolean }) | undefined = sendOptions;
+
+							if (httpManipulation?.enableParameterPollution && !usesTemplateOrPlaceholder) {
+								const hppBase = detectedWAFType
+									? firstWAFSpecificVariant(detectedWAFType, currentPayload)
+									: currentPayload;
+								const pollutedPayloads = generateHTTPManipulationPayloads(hppBase, 'pollution');
+								const polluted = pollutedPayloads.length > 1 ? pollutedPayloads[1] : hppBase;
+								if (httpManipulation.enableInspectionLimitPadding) {
+									const paddingSize = httpManipulation.paddingSize || '16kb';
+									finalPayload = `${HTTPManipulator.generateQueryPadding('param', hppBase, paddingSize)}&param=${encodeURIComponent(hppBase)}`;
+								} else {
+									finalPayload = polluted;
 								}
+								taskSendOptions = { ...sendOptions, rawPayload: true };
 							} else if (httpManipulation?.enableInspectionLimitPadding) {
 								const paddingSize = httpManipulation.paddingSize || '16kb';
 								finalPayload = HTTPManipulator.generateQueryPadding('test', currentPayload, paddingSize);
@@ -1842,7 +1884,7 @@ export async function handleApiCheckWithEnvelope(
 									useEnhancedPayloads,
 									detectedWAFType,
 									undefined,
-									sendOptions,
+									taskSendOptions,
 								);
 
 								const bodyText = res?.bodyText || '';
@@ -1871,7 +1913,7 @@ export async function handleApiCheckWithEnvelope(
 												useEnhancedPayloads,
 												detectedWAFType,
 												undefined,
-												sendOptions,
+												taskSendOptions,
 											),
 										legitUserAgents,
 										wafDetectionResult,
@@ -1894,7 +1936,7 @@ export async function handleApiCheckWithEnvelope(
 												useEnhancedPayloads,
 												detectedWAFType,
 												undefined,
-												sendOptions,
+												taskSendOptions,
 											),
 										trustedIpHeaders,
 										wafDetectionResult,
@@ -1923,7 +1965,7 @@ export async function handleApiCheckWithEnvelope(
 												useEnhancedPayloads,
 												detectedWAFType,
 												undefined,
-												sendOptions,
+												taskSendOptions,
 											),
 										url,
 										wafDetectionResult,

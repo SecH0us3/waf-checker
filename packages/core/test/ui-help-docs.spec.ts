@@ -119,8 +119,9 @@ describe('Web UI help-docs.js coverage and accuracy', () => {
 		expect(SETTING_HELP_DOCS.spoofIpHeaders.details).toContain(String(TRUSTED_IP_HEADERS.length));
 		expect(SETTING_HELP_DOCS.followRedirect.details).toContain(String(MAX_REDIRECTS));
 		expect(SETTING_HELP_DOCS.testHostPortBypass.note).toMatch(/CLI-only/i);
-		expect(SETTING_HELP_DOCS.httpManipulation.summary).toMatch(/single test parameter/i);
-		expect(SETTING_HELP_DOCS.httpManipulation.note).toMatch(/not sent/i);
+		expect(SETTING_HELP_DOCS.httpManipulation.summary).toMatch(/duplicated.*param/i);
+		expect(SETTING_HELP_DOCS.httpManipulation.details).toMatch(/rawPayload=true/i);
+		expect(SETTING_HELP_DOCS.enablePadding.note).toMatch(/combined with HTTP Manipulation/i);
 		expect(SETTING_HELP_DOCS.autoDetectWAF.details).toMatch(/not sent verbatim/i);
 		expect(CATEGORY_HELP_DOCS['User-Agent'].details).toMatch(/scanner tools \([^)]*\), a bare Firefox string/);
 	});
@@ -159,13 +160,13 @@ describe('Web UI help-docs.js coverage and accuracy', () => {
 
 		expect(captured).toHaveLength(2);
 		const getPathAndQuery = captured[0].url.replace('https://example.com', '');
-		expect(getPathAndQuery).toMatch(/^\/\?test=param%3D/);
-		expect(getPathAndQuery).toContain('%26param%3D');
-		expect(new URL(captured[0].url).searchParams.getAll('test')).toHaveLength(1);
-		expect(new URL(captured[0].url).searchParams.has('param')).toBe(false);
+		expect(getPathAndQuery).toMatch(/^\/\?param=/);
+		expect(getPathAndQuery).toContain('&param=');
+		expect(new URL(captured[0].url).searchParams.getAll('param')).toHaveLength(2);
+		expect(new URL(captured[0].url).searchParams.has('test')).toBe(false);
 		expect(captured[1].method).toBe('POST');
-		expect(captured[1].body).toMatch(/^test=param%3D/);
-		expect(captured[1].body).toContain('%26param%3D');
+		expect(captured[1].body).toMatch(/^param=/);
+		expect(captured[1].body).toContain('&param=');
 
 		expect(SETTING_HELP_DOCS.httpManipulation.examples).toContain(`GET ${getPathAndQuery}`);
 		expect(SETTING_HELP_DOCS.httpManipulation.examples).toContain(`POST body: ${captured[1].body}`);
@@ -249,10 +250,85 @@ describe('Web UI help-docs.js coverage and accuracy', () => {
 			undefined,
 			{ fetch: mockFetch, quiet: true, pageSize: 1 },
 		);
-		expect(filteredOff.total).toBe(filteredOn.total);
+		expect(filteredOn.total).toBeGreaterThan(filteredOff.total);
 		expect(SETTING_HELP_DOCS.useAdvancedPayloadsCheckbox.details).toContain(String(unfilteredOff.total));
-		expect(SETTING_HELP_DOCS.useAdvancedPayloadsCheckbox.details).toMatch(/already includes/i);
-		expect(SETTING_HELP_DOCS.useAdvancedPayloadsCheckbox.note).toMatch(/no effect/i);
+		expect(SETTING_HELP_DOCS.useAdvancedPayloadsCheckbox.details).toMatch(/already include all 17 advanced categories/i);
+		expect(SETTING_HELP_DOCS.useAdvancedPayloadsCheckbox.summary).toMatch(/Expands selected attack categories/i);
+
+		const sqliOff = await handleApiCheckWithEnvelope(
+			'https://example.com/',
+			0,
+			['GET'],
+			['SQL Injection'],
+			undefined,
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch, quiet: true, pageSize: 1 },
+		);
+		const sqliOn = await handleApiCheckWithEnvelope(
+			'https://example.com/',
+			0,
+			['GET'],
+			['SQL Injection'],
+			undefined,
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			true,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch, quiet: true, pageSize: 1 },
+		);
+		const sqliWithCf = await handleApiCheckWithEnvelope(
+			'https://example.com/',
+			0,
+			['GET'],
+			['SQL Injection'],
+			undefined,
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			true,
+			false,
+			false,
+			'Cloudflare',
+			undefined,
+			{ fetch: mockFetch, quiet: true, pageSize: 1 },
+		);
+		const sqliWithCfOff = await handleApiCheckWithEnvelope(
+			'https://example.com/',
+			0,
+			['GET'],
+			['SQL Injection'],
+			undefined,
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+			'Cloudflare',
+			undefined,
+			{ fetch: mockFetch, quiet: true, pageSize: 1 },
+		);
+		expect(sqliOn.total).toBeGreaterThan(sqliOff.total);
+		expect(sqliWithCf.total).toBeGreaterThan(sqliWithCfOff.total);
 	});
 
 	it('uses real PayloadEncoder.generateBypassVariations examples and accurate expansion ratio', () => {

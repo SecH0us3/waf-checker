@@ -5,6 +5,64 @@ import { ADVANCED_PAYLOADS } from './payloads-data/advanced';
 export { ADVANCED_PAYLOADS };
 
 /**
+ * Maps base sidebar attack categories to their corresponding curated categories
+ * in `ADVANCED_PAYLOADS`. Used when `useAdvancedPayloads` is enabled with an
+ * explicit `categories` filter so specialized evasion vectors are included.
+ */
+export const ADVANCED_CATEGORY_MAP: Record<string, string[]> = {
+	'SQL Injection': ['SQL Injection - Advanced Bypass'],
+	XSS: ['XSS - Modern Bypasses'],
+	'Command Injection': ['Command Injection - Encoded'],
+	'Path Traversal': ['Path Traversal - Encoded'],
+	SSRF: ['SSRF - Protocol Smuggling'],
+	XXE: ['XXE - Advanced Vectors'],
+	SSTI: ['SSTI - Framework Specific'],
+	'NoSQL Injection': ['NoSQL Injection - Advanced'],
+	'Prototype Pollution (JSON Body)': ['Prototype Pollution - Advanced Bypasses'],
+	'Prototype Pollution (URL/Param)': ['Prototype Pollution - Advanced Bypasses'],
+	'CRLF Injection': ['HTTP Header Injection - Advanced'],
+	'HTTP Request Smuggling': ['HTTP Header Injection - Advanced'],
+	'Web Cache Poisoning': ['HTTP Header Injection - Advanced'],
+	'UTF8/Unicode Bypass': ['Unicode Normalization (NFKC) Evasion'],
+};
+
+/**
+ * Maps normalized WAF vendor identifiers to their dedicated evasion category in
+ * `ADVANCED_PAYLOADS`.
+ */
+export const WAF_EVASION_CATEGORY_MAP: Record<string, string> = {
+	cloudflare: 'Cloudflare Evasion',
+	aws: 'AWS WAF Evasion',
+	'aws waf': 'AWS WAF Evasion',
+	akamai: 'Akamai Evasion',
+	google: 'Google Cloud Armor Evasion',
+	'cloud armor': 'Google Cloud Armor Evasion',
+	azure: 'Azure Front Door Evasion',
+	'front door': 'Azure Front Door Evasion',
+	imperva: 'Imperva Evasion',
+	incapsula: 'Imperva Evasion',
+};
+
+/**
+ * Resolve the dedicated `ADVANCED_PAYLOADS` evasion category for a detected
+ * WAF name (case-insensitive), or `undefined` when no vendor category exists.
+ */
+export function getWafEvasionCategory(wafType?: string): string | undefined {
+	if (!wafType) return undefined;
+	const lower = wafType.trim().toLowerCase();
+	if (!lower) return undefined;
+	if (WAF_EVASION_CATEGORY_MAP[lower]) {
+		return WAF_EVASION_CATEGORY_MAP[lower];
+	}
+	for (const [key, category] of Object.entries(WAF_EVASION_CATEGORY_MAP)) {
+		if (lower.includes(key)) {
+			return category;
+		}
+	}
+	return undefined;
+}
+
+/**
  * Generate dynamic bypass payloads using encoding techniques
  */
 export function generateEncodedPayloads(originalPayloads: Record<string, PayloadCategory>): Record<string, PayloadCategory> {
