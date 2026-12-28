@@ -111,7 +111,7 @@ export interface RedactOptions {
  * are not redacted. Strictly linear alternation (safe against ReDoS).
  */
 export const SENSITIVE_NAME_PATTERN =
-	/(?:token|secret|session|password|passwd|cookie|credential|csrf|xsrf|jwt|bearer|signature|apikey|accesskey|authkey|privatekey|oauth|authcode|authorization|authenticate|(?:^|[-_])(?:key|auth|pwd|pass|sid|sess)(?:$|[-_]))/i;
+	/(?:token|secret|session|password|passwd|cookie|credential|csrf|xsrf|jwt|bearer|signature|apikey|accesskey|authkey|privatekey|oauth(?!or)|authcode|authorization|authenticate|(?:^|[-_])(?:key|auth|pwd|pass|sid|sess)(?:$|[-_]))/i;
 
 /**
  * Case-sensitive camelCase helper matching names like `apiKey`, `accessKey`,

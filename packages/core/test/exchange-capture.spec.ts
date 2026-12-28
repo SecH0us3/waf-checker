@@ -651,7 +651,7 @@ describe('HTTP exchange capture', () => {
 
 	it('redacts concatenated secret names in core and inspector while keeping benign names and payload values', () => {
 		const sensitiveNames = ['accesskey', 'AccessKey', 'authkey', 'AUTHKEY', 'privatekey', 'PrivateKey', 'oauth', 'OAuth', 'authcode', 'AuthCode'];
-		const benignNames = ['keyword', 'author', 'authority', 'keyboard'];
+		const benignNames = ['keyword', 'author', 'authority', 'keyboard', 'coauthor', 'coauthors'];
 
 		for (const name of sensitiveNames) {
 			expect(isSensitiveFieldName(name)).toBe(true);
@@ -696,7 +696,7 @@ describe('HTTP exchange capture', () => {
 				expect(inspectorSensitive(name)).toBe(false);
 			}
 		} else {
-			expect(inspectorSrc).toContain('accesskey|authkey|privatekey|oauth|authcode');
+			expect(inspectorSrc).toContain('accesskey|authkey|privatekey|oauth(?!or)|authcode');
 		}
 	});
 });
