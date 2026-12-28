@@ -105,12 +105,13 @@ export interface RedactOptions {
 
 /**
  * Pattern matching sensitive header, query parameter, and JSON/form key names.
- * Matches `key` and `auth` only on word/delimiter boundaries (plus `apikey` and
+ * Matches `key` and `auth` only on word/delimiter boundaries (plus `apikey`,
+ * `accesskey`, `authkey`, `privatekey`, `oauth`, `authcode`, and
  * `authorization`/`authenticate`) so benign names like `keyword` and `author`
  * are not redacted. Strictly linear alternation (safe against ReDoS).
  */
 export const SENSITIVE_NAME_PATTERN =
-	/(?:token|secret|session|password|passwd|cookie|credential|csrf|xsrf|jwt|bearer|signature|apikey|authorization|authenticate|(?:^|[-_])(?:key|auth|pwd|pass|sid|sess)(?:$|[-_]))/i;
+	/(?:token|secret|session|password|passwd|cookie|credential|csrf|xsrf|jwt|bearer|signature|apikey|accesskey|authkey|privatekey|oauth(?!or)|authcode|authorization|authenticate|(?:^|[-_])(?:key|auth|pwd|pass|sid|sess)(?:$|[-_]))/i;
 
 /**
  * Case-sensitive camelCase helper matching names like `apiKey`, `accessKey`,
