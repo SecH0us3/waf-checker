@@ -80,7 +80,7 @@ SQL Injection, XSS, Command Injection, Path Traversal, SSRF, Local File Inclusio
 - If the benign baseline request is challenged too, challenged probes are reported as inconclusive (`baselineNote: 'challenged_on_benign'`) instead of protected.
 
 ### Advanced Payloads & Encoding
-- WAF Bypass Payloads — double encoding, unicode, mixed case, comment injection, polyglot payloads.
+- WAF Bypass Payloads — double encoding, unicode, mixed case, comment injection, polyglot payloads; when filtering by categories (Web UI / CLI `--categories`), expands selected categories with their mapped `ADVANCED_PAYLOADS` sets and the detected WAF vendor's evasion category (unfiltered scans include all 17 advanced sets by default).
 - Enhanced Payloads — modern evasion techniques.
 - Encoding Variations — URL, Unicode, HTML Entity, Hex, Octal, Base64 encoding with automatic combinations.
 - WAF-specific bypasses for Cloudflare, AWS WAF, ModSecurity.

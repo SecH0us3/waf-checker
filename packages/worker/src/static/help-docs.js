@@ -58,15 +58,15 @@ var SETTING_HELP_DOCS = {
 	useAdvancedPayloadsCheckbox: {
 		title: 'WAF Bypass Payloads',
 		section: 'Advanced Payloads',
-		summary: 'Passes the advanced-payload flag to /api/check, though the 17 curated advanced bypass categories are already included in the default payload catalog.',
+		summary: 'Expands selected attack categories with their mapped curated bypass categories from ADVANCED_PAYLOADS (and the detected WAF vendor evasion set).',
 		details:
-			'The default payload catalog already includes all 17 specialized advanced categories (such as SQL Injection - Advanced Bypass, XSS - Modern Bypasses, Cloudflare Evasion, AWS WAF Evasion, and Unicode Normalization (NFKC) Evasion). Enabling this checkbox adds no extra requests in unfiltered API/CLI scans (537 items with or without the flag) or in the Web UI (which filters strictly to the 25 sidebar categories). WAF Detection auto-checks it in the UI.',
+			'When categories are filtered (Web UI or CLI --categories), enabling this flag automatically appends each selected category\'s mapped advanced set (for example, SQL Injection -> SQL Injection - Advanced Bypass, XSS -> XSS - Modern Bypasses, Prototype Pollution -> Prototype Pollution - Advanced Bypasses, CRLF/Smuggling/Cache Poisoning -> HTTP Header Injection - Advanced, UTF8/Unicode Bypass -> Unicode Normalization (NFKC) Evasion). If a WAF vendor is detected (Cloudflare, AWS WAF, Akamai, Google Cloud Armor, Azure Front Door, Imperva/Incapsula), its dedicated "<Vendor> Evasion" category is also added. Unfiltered API/CLI scans already include all 17 advanced categories in the default payload catalog (537 items with or without the flag).',
 		examples: [
 			"'UNION/*!50000SELECT*/1,2,3--",
 			'\uFF1Cscript\uFF1Ealert(1)\uFF1C/script\uFF1E',
 			'%2527/**/OR/**/1=1--',
 		],
-		note: 'This checkbox currently has no effect on the requests sent by /api/check. To add obfuscated variants for the sidebar categories you selected, enable Encoding variations or Auto-detect WAF.',
+		note: 'Reproduced automatically during Retest because the scan snapshot preserves useAdvancedPayloads and detectedWAF. WAF Detection auto-checks this option when a vendor is detected.',
 	},
 	enhancedPayloads: {
 		title: 'Enhanced Payloads',
@@ -110,14 +110,14 @@ var SETTING_HELP_DOCS = {
 	httpManipulation: {
 		title: 'HTTP Manipulation',
 		section: 'Protocol Testing',
-		summary: 'Formats each ParamCheck payload as a param=...&param=... string, then URL-encodes it inside a single test parameter in /api/check.',
+		summary: 'Sends ParamCheck payloads as real duplicated param=<enc>&param=<enc> HTTP Parameter Pollution (HPP) parameters on the wire.',
 		details:
-			'Sends httpManipulation=1 to /api/check. Although verb tampering and Content-Type confusion flags are forwarded, /api/check only wraps ParamCheck payloads as param=<encoded>&param=<encoded>. Because raw query passthrough only triggers for junk= padding or raw payloads, that entire string is URL-encoded again and transmitted as a single test parameter on the wire (not as two separate duplicated parameters).',
+			'Sends httpManipulation=1 to /api/check. For ParamCheck requests without a URL {PAYLOAD} placeholder or POST/PUT JSON payloadTemplate, the scanner builds param=<encoded>&param=<encoded> and sends it with rawPayload=true so GET/DELETE transmit two separate query parameters and POST/PUT transmit two separate application/x-www-form-urlencoded body parameters (including on trusted-UA, IP-header, and Host:port bypass probes). If Buffer Padding Evasion is also enabled, it combines both as junk=xxxx...&param=<encoded>&param=<encoded>.',
 		examples: [
-			"GET /?test=param%3D'%2520OR%2520'1'%253D'1%26param%3D'%2520OR%2520'1'%253D'1",
-			"POST body: test=param%3D%27%2520OR%2520%271%27%253D%271%26param%3D%27%2520OR%2520%271%27%253D%271",
+			"GET /?param='%20OR%20'1'%3D'1&param='%20OR%20'1'%3D'1",
+			"POST body: param='%20OR%20'1'%3D'1&param='%20OR%20'1'%3D'1",
 		],
-		note: 'True HTTP Parameter Pollution (separate duplicated parameters on the wire) is not sent by /api/check. Takes precedence over Buffer Padding Evasion if both are checked. For standalone HTTP verb tampering (PATCH, TRACE) and method-override header tests (X-HTTP-Method-Override), use the HTTP Tests button (/api/http-manipulation).',
+		note: 'When the URL contains {PAYLOAD} or a POST/PUT JSON payloadTemplate is set, safe placeholder substitution is preserved without rawPayload. SSRF validation still runs on the final constructed URL. For standalone HTTP verb tampering (PATCH, TRACE) and method-override header tests (X-HTTP-Method-Override), use the HTTP Tests button (/api/http-manipulation).',
 	},
 	enablePadding: {
 		title: 'Buffer Padding Evasion',
@@ -129,7 +129,7 @@ var SETTING_HELP_DOCS = {
 			'junk=xxxx...(16,384 bytes)&test=%27%20OR%20%271%27%3D%271',
 			'junk=xxxx...(131,072 bytes)&test=%3Cscript%3Ealert(1)%3C%2Fscript%3E',
 		],
-		note: 'Applies to ParamCheck payloads only, and is skipped if HTTP Manipulation is also checked. Large sizes (64 KB / 128 KB) increase bandwidth and may return 414 URI Too Long on GET; combine with POST to probe body inspection limits.',
+		note: 'Applies to ParamCheck payloads only. When combined with HTTP Manipulation (and no {PAYLOAD} or JSON template is active), sends junk=xxx...&param=<encoded>&param=<encoded>. Large sizes (64 KB / 128 KB) increase bandwidth and may return 414 URI Too Long on GET; combine with POST to probe body inspection limits.',
 	},
 	spoofUserAgent: {
 		title: 'Legit User-Agent bypass test',
