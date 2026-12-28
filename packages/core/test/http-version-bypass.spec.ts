@@ -194,6 +194,48 @@ describe('HTTP version bypass integration in check.ts', () => {
 		expect(mockFetch).toHaveBeenCalledTimes(1);
 	});
 
+	it('silently skips expected HttpVersionSkipError without noisy console.error', async () => {
+		const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		try {
+			const mockFetch = vi.fn().mockResolvedValue({ status: 403, headers: new Headers(), text: async () => '' });
+			const skipErr = Object.assign(new Error('ALPN unsupported'), { isExpectedHttpVersionSkip: true });
+			const httpVersionFetch = vi.fn().mockImplementation(async (version: HttpProtocolVersion) => {
+				if (version === 'HTTP/2') throw skipErr;
+				return { status: 403, headers: new Headers(), text: async () => 'blocked' };
+			});
+
+			const results = await handleApiCheckFiltered(
+				'https://example.com/api',
+				0,
+				['GET'],
+				['SQL Injection'],
+				undefined,
+				false,
+				undefined,
+				false,
+				false,
+				false,
+				false,
+				false,
+				false,
+				undefined,
+				undefined,
+				{
+					fetch: mockFetch as any,
+					quiet: true,
+					pageSize: 1,
+					testHttpVersionBypass: true,
+					httpVersionFetch: httpVersionFetch as any,
+				},
+			);
+
+			expect(results[0].httpVersionBypass?.bypassed).toBe(false);
+			expect(errorSpy).not.toHaveBeenCalled();
+		} finally {
+			errorSpy.mockRestore();
+		}
+	});
+
 	it('accounts for testHttpVersionBypass in maxWorkerPageSize', () => {
 		const without = maxWorkerPageSize({ legitUserAgentCount: 0, followRedirect: false });
 		const withHv = maxWorkerPageSize({ legitUserAgentCount: 0, testHttpVersionBypass: true, followRedirect: false });

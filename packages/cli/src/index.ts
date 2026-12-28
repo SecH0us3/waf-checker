@@ -339,7 +339,7 @@ export function getFetch(opts: FetchOptions = {}): typeof fetch {
 	const { proxy, originIp, targetHost, insecure, explicitHost } = opts;
 	const tlsOpts = insecure ? { rejectUnauthorized: false } : undefined;
 	const proxyDispatcher = proxy
-		? new (undici().ProxyAgent)(tlsOpts ? { uri: proxy, requestTls: tlsOpts } : proxy)
+		? new (undici().ProxyAgent)(tlsOpts ? { uri: proxy, allowH2: false, requestTls: tlsOpts } : { uri: proxy, allowH2: false })
 		: undefined;
 
 	const wrapHostOverride = (baseFetch: typeof fetch): typeof fetch => {
@@ -420,10 +420,10 @@ export function getFetch(opts: FetchOptions = {}): typeof fetch {
 	const connect: Record<string, any> = { ...(tlsOpts ?? {}) };
 	if (originIp && targetHost) connect.lookup = originIpLookup(originIp, targetHost);
 
-	if (Object.keys(connect).length > 0) {
-		return wrapHostOverride(bind(new (undici().Agent)({ connect })));
+	if (Object.keys(connect).length > 0 || explicitHost) {
+		return wrapHostOverride(bind(new (undici().Agent)({ connect, allowH2: false })));
 	}
-	return explicitHost ? wrapHostOverride(globalThis.fetch) : globalThis.fetch;
+	return globalThis.fetch;
 }
 
 // Helper to read custom headers from file or string
@@ -1154,7 +1154,7 @@ checkCmd
 					const versionsList = r.httpVersionBypass.hits.map((h: any) => h.version).join(', ');
 					const cat = colors.cyan(r.category);
 					const pay = colors.bold(String(r.payload).substring(0, 50));
-					console.log(`  • ${cat} [${r.method}] ${colors.green('403')} ${colors.red('→ bypassed')} via ${colors.red(versionsList)}`);
+					console.log(`  • ${cat} [${r.method}] ${colors.green(String(r.status))} ${colors.red('→ bypassed')} via ${colors.red(versionsList)}`);
 					console.log(`      payload: ${pay}`);
 				});
 				if (httpVersionBypasses.length > 50) {

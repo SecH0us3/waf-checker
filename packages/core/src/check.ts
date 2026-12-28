@@ -901,6 +901,15 @@ export async function sendRequest(
 			...(exchange ? { exchange } : {}),
 		};
 	} catch (e: any) {
+		if (e && e.isExpectedHttpVersionSkip === true) {
+			return {
+				status: 'ERR',
+				is_redirect: false,
+				responseTime: 0,
+				error: 'http_version_unsupported',
+				bodyText: '',
+			};
+		}
 		console.error(`Request error for ${redactUrl(url)}:`, e);
 		let errorType = 'network_error';
 		if (e && (e.name === 'AbortError' || e.message?.toLowerCase().includes('aborted') || e.message?.toLowerCase().includes('timeout'))) {

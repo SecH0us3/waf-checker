@@ -174,7 +174,7 @@ var SETTING_HELP_DOCS = {
 		section: 'Protocol Testing',
 		summary: 'Replays WAF-blocked (403/406) requests over alternate HTTP protocol versions (HTTP/2 and HTTP/1.0) to detect protocol-specific WAF rule gaps.',
 		details:
-			'Disabled by default in the Web UI (enabled by default in the CLI). On a blocked 403/406 response, the scanner replays the exact same request over HTTP/2 (for https:// targets) and HTTP/1.0 (for http:// and https:// targets). Protocol/routing rejections (400, 404, 421, 426, 5xx) are ignored; only 2xx/3xx or responses structurally matching a non-blocked baseline count as a bypass.',
+			'Disabled by default in the Web UI (enabled by default in the CLI). On a blocked 403/406 response, the scanner replays the same target URL, method, payload, and custom headers (standard transport headers such as Accept/Accept-Language may differ) over HTTP/2 (for https:// targets) and HTTP/1.0 (for http:// and https:// targets). Protocol/routing rejections (400, 404, 421, 426, 5xx) are ignored; only 2xx/3xx or responses structurally matching a non-blocked baseline count as a bypass.',
 		examples: [
 			'curl --http2 -i -g https://example.com/?test=...',
 			'curl --http1.0 -i -g https://example.com/?test=...',
