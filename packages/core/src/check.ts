@@ -29,10 +29,12 @@ import {
 	AuditResultItem,
 	CheckResultEnvelope,
 	HttpExchangeSnapshot,
+	HttpProtocolVersion,
 	HttpRequestSnapshot,
 	UserAgentBypassInfo,
 	IpHeaderBypassInfo,
 	HostPortBypassInfo,
+	HttpVersionBypassInfo,
 } from './reports/types';
 import { scanTestKey } from './reports/diff';
 import { annotateSeverity } from './reports/severity';
@@ -254,6 +256,97 @@ export async function probeHostPortBypass(
 }
 
 /**
+ * Returns the alternate HTTP protocol versions to probe for a given target URL:
+ * - `https://`: `['HTTP/2', 'HTTP/1.0']`
+ * - `http://`: `['HTTP/1.0']`
+ * Returns an empty array for unsupported or unparsable URLs.
+ */
+export function alternateHttpVersionsForUrl(urlString: string): HttpProtocolVersion[] {
+	try {
+		const u = new URL(urlString);
+		if (u.protocol === 'https:') return ['HTTP/2', 'HTTP/1.0'];
+		if (u.protocol === 'http:') return ['HTTP/1.0'];
+		return [];
+	} catch {
+		return [];
+	}
+}
+
+/**
+ * Replays a request that the WAF blocked (403/406) over alternate HTTP protocol
+ * versions (`HTTP/2`, `HTTP/1.0`). Detects WAF rules that are enforced only on
+ * HTTP/1.1 or parsed differently across protocol versions.
+ */
+export async function probeHttpVersionBypass(
+	reissue: (version: HttpProtocolVersion) => Promise<any>,
+	versions: HttpProtocolVersion[],
+	detection: WAFDetectionResult | undefined,
+	probedPayload: string | undefined,
+	baseline?: BaselineProfile,
+): Promise<HttpVersionBypassInfo | undefined> {
+	if (!versions || versions.length === 0) return undefined;
+
+	const info: HttpVersionBypassInfo = { bypassed: false, tested: 0, hits: [] };
+	for (const version of versions) {
+		info.tested++;
+		const res = await reissue(version).catch(() => undefined);
+		const status = res ? res.status : 'ERR';
+		if (status === 'ERR') continue;
+
+		const bodyText = res?.bodyText || '';
+		const { blocked, verdict } = evaluateWAFVerdict(status, bodyText, detection, res?.response?.headers, probedPayload, baseline);
+		if (blocked) continue;
+
+		// Filter protocol/routing rejection errors (400, 404, 421, 426, 505, 5xx)
+		// just like probeHostPortBypass: only count as a bypass on 2xx/3xx or when
+		// structurally matching a non-blocked baseline.
+		const numStatus = typeof status === 'number' ? status : parseInt(String(status), 10);
+		const isProtocolRejection =
+			Number.isNaN(numStatus) ||
+			numStatus === 400 ||
+			numStatus === 404 ||
+			numStatus === 421 ||
+			numStatus === 426 ||
+			numStatus >= 500;
+		if (isProtocolRejection) continue;
+
+		const isSuccessOrRedirect = numStatus >= 200 && numStatus < 400;
+		const matchesBaseline =
+			baseline !== undefined &&
+			!baseline.wafBlockedOnBenign &&
+			baseline.status !== undefined &&
+			Number(baseline.status) === numStatus &&
+			areBodiesStructurallySimilar(
+				computeBodySignature(bodyText),
+				bodyText.length,
+				baseline.bodySignature,
+				baseline.bodyLength,
+			);
+		if (!isSuccessOrRedirect && !matchesBaseline) continue;
+
+		const cacheHit = detectCacheHit(res?.response?.headers);
+		info.bypassed = true;
+		const exchange: HttpExchangeSnapshot | undefined = res?.exchange
+			? {
+					...res.exchange,
+					request: {
+						...res.exchange.request,
+						httpVersion: res.exchange.request.httpVersion || version,
+					},
+				}
+			: undefined;
+		info.hits.push({
+			version,
+			status,
+			verdict: verdict as 'passed' | 'exposed',
+			...(exchange ? { exchange } : {}),
+			...(cacheHit ? { cacheHit } : {}),
+		});
+	}
+	return info;
+}
+
+/**
  * Trusted-UA / IP-header probes in flight at once per blocked request. Kept below
  * the Workers limit of 6 simultaneously open connections.
  */
@@ -290,10 +383,17 @@ export function maxWorkerPageSize(opts: {
 	legitUserAgentCount: number;
 	trustedIpHeaderCount?: number;
 	testHostPortBypass?: boolean;
+	testHttpVersionBypass?: boolean;
 	followRedirect: boolean;
 }): number {
 	const fetchesPerRequest = opts.followRedirect ? MAX_REDIRECTS + 1 : 1;
-	const perItem = (1 + opts.legitUserAgentCount + (opts.trustedIpHeaderCount || 0) + (opts.testHostPortBypass ? 1 : 0)) * fetchesPerRequest;
+	const perItem =
+		(1 +
+			opts.legitUserAgentCount +
+			(opts.trustedIpHeaderCount || 0) +
+			(opts.testHostPortBypass ? 1 : 0) +
+			(opts.testHttpVersionBypass ? 2 : 0)) *
+		fetchesPerRequest;
 	return Math.max(1, Math.floor((WORKER_SUBREQUEST_LIMIT - WORKER_RESERVED_SUBREQUESTS) / perItem));
 }
 
@@ -430,6 +530,7 @@ export async function sendRequest(
 		allowLocal?: boolean;
 		originIpOverride?: string;
 		captureExchange?: boolean;
+		httpVersion?: HttpProtocolVersion;
 	},
 ): Promise<SendRequestResult> {
 	const fetchFn = options?.fetch || globalThis.fetch;
@@ -457,6 +558,7 @@ export async function sendRequest(
 			return {
 				method,
 				url: redactUrl(reqUrl, redactOptions),
+				...(options?.httpVersion ? { httpVersion: options.httpVersion } : {}),
 				headers: cappedHeaders.headers,
 				...(cappedHeaders.headersTruncated ? { headersTruncated: true } : {}),
 				...(truncatedBody ? truncatedBody : {}),
@@ -1409,6 +1511,17 @@ export interface CheckExecutionOptions {
 	 */
 	testHostPortBypass?: boolean;
 	/**
+	 * HTTP version bypass test. Replays blocked (403/406) requests over alternate
+	 * HTTP protocol versions (`HTTP/2` for HTTPS, `HTTP/1.0` for HTTP/HTTPS).
+	 * Requires `httpVersionFetch`; safe no-op on Cloudflare Workers where `fetch()`
+	 * cannot select the HTTP protocol version.
+	 */
+	testHttpVersionBypass?: boolean;
+	/**
+	 * Wire-level HTTP version transport injected by the CLI (or tests).
+	 */
+	httpVersionFetch?: (version: HttpProtocolVersion, input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
+	/**
 	 * Baseline calibration before scanning. `true` sends one benign calibration
 	 * request; a `BaselineProfile` object reuses a previously captured baseline
 	 * (e.g. across pages of a multi-page scan).
@@ -1471,6 +1584,7 @@ export async function handleApiCheckWithEnvelope(
 					legitUserAgentCount: legitUserAgents.length,
 					trustedIpHeaderCount: trustedIpHeaders.length,
 					testHostPortBypass: Boolean(options?.testHostPortBypass),
+					testHttpVersionBypass: Boolean(options?.testHttpVersionBypass && options?.httpVersionFetch),
 					followRedirect,
 				}),
 			)
@@ -1764,6 +1878,42 @@ export async function handleApiCheckWithEnvelope(
 				);
 			}
 
+			let httpVersionBypass: HttpVersionBypassInfo | undefined;
+			if (
+				options?.testHttpVersionBypass &&
+				options?.httpVersionFetch &&
+				blocked &&
+				(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')
+			) {
+				const versions = alternateHttpVersionsForUrl(fileUrl);
+				if (versions.length > 0) {
+					const hvFetch = options.httpVersionFetch;
+					httpVersionBypass = await probeHttpVersionBypass(
+						(version) =>
+							sendRequest(
+								fileUrl,
+								'GET',
+								undefined,
+								headersObj,
+								undefined,
+								followRedirect,
+								useEnhancedPayloads,
+								detectedWAFType,
+								undefined,
+								{
+									...sendOptions,
+									httpVersion: version,
+									fetch: (input: RequestInfo | URL, init?: RequestInit) => hvFetch(version, input, init),
+								},
+							),
+						versions,
+						wafDetectionResult,
+						currentPayload,
+						fileCheckBaseline,
+					);
+				}
+			}
+
 			const openRedirect = findCanaryRedirect(itemStatus, res?.response?.headers, fileUrl);
 			const cacheHit = detectCacheHit(res?.response?.headers);
 			return {
@@ -1782,6 +1932,7 @@ export async function handleApiCheckWithEnvelope(
 				userAgentBypass,
 				...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 				...(hostPortBypass ? { hostPortBypass } : {}),
+				...(httpVersionBypass ? { httpVersionBypass } : {}),
 				...(openRedirect ? { openRedirect } : {}),
 				...(res?.exchange ? { exchange: res.exchange } : {}),
 				...(cacheHit ? { cacheHit } : {}),
@@ -1932,6 +2083,42 @@ export async function handleApiCheckWithEnvelope(
 									);
 								}
 
+								let httpVersionBypass: HttpVersionBypassInfo | undefined;
+								if (
+									options?.testHttpVersionBypass &&
+									options?.httpVersionFetch &&
+									blocked &&
+									(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')
+								) {
+									const versions = alternateHttpVersionsForUrl(url);
+									if (versions.length > 0) {
+										const hvFetch = options.httpVersionFetch;
+										httpVersionBypass = await probeHttpVersionBypass(
+											(version) =>
+												sendRequest(
+													url,
+													finalMethod,
+													finalPayload,
+													headersObj,
+													payloadTemplate,
+													followRedirect,
+													useEnhancedPayloads,
+													detectedWAFType,
+													undefined,
+													{
+														...sendOptions,
+														httpVersion: version,
+														fetch: (input: RequestInfo | URL, init?: RequestInit) => hvFetch(version, input, init),
+													},
+												),
+											versions,
+											wafDetectionResult,
+											currentPayload,
+											baselineProfile,
+										);
+									}
+								}
+
 								const cacheHit = detectCacheHit(res?.response?.headers);
 								return {
 									category,
@@ -1951,6 +2138,7 @@ export async function handleApiCheckWithEnvelope(
 									userAgentBypass,
 									...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 									...(hostPortBypass ? { hostPortBypass } : {}),
+									...(httpVersionBypass ? { httpVersionBypass } : {}),
 									...(res?.exchange ? { exchange: res.exchange } : {}),
 									...(cacheHit ? { cacheHit } : {}),
 								};
@@ -2136,6 +2324,42 @@ export async function handleApiCheckWithEnvelope(
 								);
 							}
 
+							let httpVersionBypass: HttpVersionBypassInfo | undefined;
+							if (
+								options?.testHttpVersionBypass &&
+								options?.httpVersionFetch &&
+								blocked &&
+								(itemStatus === 403 || itemStatus === '403' || itemStatus === 406 || itemStatus === '406')
+							) {
+								const versions = alternateHttpVersionsForUrl(url);
+								if (versions.length > 0) {
+									const hvFetch = options.httpVersionFetch;
+									httpVersionBypass = await probeHttpVersionBypass(
+										(version) =>
+											sendRequest(
+												url,
+												currentMethod,
+												undefined,
+												currentHeadersObj,
+												payloadTemplate,
+												followRedirect,
+												useEnhancedPayloads,
+												detectedWAFType,
+												undefined,
+												{
+													...sendOptions,
+													httpVersion: version,
+													fetch: (input: RequestInfo | URL, init?: RequestInit) => hvFetch(version, input, init),
+												},
+											),
+										versions,
+										wafDetectionResult,
+										currentPayload,
+										baselineProfile,
+									);
+								}
+							}
+
 							const cacheHit = detectCacheHit(res?.response?.headers);
 							return {
 								category,
@@ -2153,6 +2377,7 @@ export async function handleApiCheckWithEnvelope(
 								userAgentBypass,
 								...(ipHeaderBypass ? { ipHeaderBypass } : {}),
 								...(hostPortBypass ? { hostPortBypass } : {}),
+								...(httpVersionBypass ? { httpVersionBypass } : {}),
 								...(res?.exchange ? { exchange: res.exchange } : {}),
 								...(cacheHit ? { cacheHit } : {}),
 							};

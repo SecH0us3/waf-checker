@@ -638,8 +638,16 @@ function buildCurlCommand(exchange, options) {
 	var method = String(req.method || 'GET').trim() || 'GET';
 	var isHead = method === 'HEAD';
 	var forceHttp11 = !(options && options.forceHttp11 === false);
-	var parts = forceHttp11
-		? (isHead ? ['curl', '--http1.1', '-I', '-g'] : ['curl', '--http1.1', '-i', '-g'])
+	var httpVersionFlag =
+		req.httpVersion === 'HTTP/2'
+			? '--http2'
+			: req.httpVersion === 'HTTP/1.0'
+				? '--http1.0'
+				: forceHttp11
+					? '--http1.1'
+					: null;
+	var parts = httpVersionFlag
+		? (isHead ? ['curl', httpVersionFlag, '-I', '-g'] : ['curl', httpVersionFlag, '-i', '-g'])
 		: (isHead ? ['curl', '-I', '-g'] : ['curl', '-i', '-g']);
 
 	if (options && options.followRedirect === true) {
@@ -705,7 +713,8 @@ function formatRawHttpRequest(request) {
 		derivedHost = new URL(rawUrl).host;
 	} catch (_e) {}
 	var pathAndQuery = rawUrl ? inspectorExtractPathAndQuery(rawUrl) || '/' : '/';
-	var lines = [method + ' ' + pathAndQuery + ' HTTP/1.1'];
+	var httpVersion = request.httpVersion || 'HTTP/1.1';
+	var lines = [method + ' ' + pathAndQuery + ' ' + httpVersion];
 
 	var headers = request.headers || {};
 	var headerKeys = Object.keys(headers);
@@ -831,6 +840,26 @@ function getBypassHits(r) {
 			hits.push(hpEntry);
 		}
 	}
+	if (r.httpVersionBypass && r.httpVersionBypass.bypassed) {
+		var hvHits = r.httpVersionBypass.hits || [];
+		for (var m = 0; m < hvHits.length; m++) {
+			var vh = hvHits[m];
+			var hvCacheHit = vh.cacheHit || detectCacheHit(vh.exchange && vh.exchange.response && vh.exchange.response.headers);
+			var hvEntry = {
+				kind: 'http-version',
+				label: 'HTTP version bypass: ' + (vh.version || ''),
+				status: vh.status,
+				verdict: vh.verdict,
+				headerName: '',
+				headerValue: '',
+				httpVersion: vh.version,
+				exchange: vh.exchange,
+				raw: vh,
+			};
+			if (hvCacheHit) hvEntry.cacheHit = hvCacheHit;
+			hits.push(hvEntry);
+		}
+	}
 	return hits;
 }
 
@@ -894,14 +923,15 @@ function shouldShowResultRow(rowMeta, filterState) {
 		? filterState.checkedStatuses
 		: new Set(Array.from(filterState.checkedStatuses || [], function (s) { return String(s); }));
 	var statusVisible = checkedSet.has(String(rowMeta.status));
-	var isAnyBypass = rowMeta.isUaBypass || rowMeta.isIpBypass || rowMeta.isHostPortBypass;
+	var isAnyBypass = rowMeta.isUaBypass || rowMeta.isIpBypass || rowMeta.isHostPortBypass || Boolean(rowMeta.isHttpVersionBypass);
 	if (!isAnyBypass || !filterState.hasBypassFilterUI) {
 		return statusVisible;
 	}
 	return Boolean(
 		(rowMeta.isUaBypass && filterState.uaFilterOn) ||
 		(rowMeta.isIpBypass && filterState.ipFilterOn) ||
-		(rowMeta.isHostPortBypass && filterState.hostPortFilterOn),
+		(rowMeta.isHostPortBypass && filterState.hostPortFilterOn) ||
+		(rowMeta.isHttpVersionBypass && filterState.httpVersionFilterOn),
 	);
 }
 
@@ -909,7 +939,7 @@ function stripExchangeFromResult(r) {
 	if (!r || typeof r !== 'object') return r;
 	var copy = Object.assign({}, r);
 	delete copy.exchange;
-	var fields = ['userAgentBypass', 'ipHeaderBypass', 'hostPortBypass'];
+	var fields = ['userAgentBypass', 'ipHeaderBypass', 'hostPortBypass', 'httpVersionBypass'];
 	for (var i = 0; i < fields.length; i++) {
 		var field = fields[i];
 		if (copy[field] && typeof copy[field] === 'object') {
@@ -1004,6 +1034,9 @@ function buildFallbackExchange(item, options) {
 		url: inspectorRedactUrl(reqUrl, redactOptions),
 		headers: inspectorRedactHeaders(headers),
 	};
+	if (options && options.hit && options.hit.httpVersion) {
+		request.httpVersion = options.hit.httpVersion;
+	}
 	if (sanitizedBody !== undefined && sanitizedBody !== '') {
 		request.body = sanitizedBody;
 	}
@@ -1026,13 +1059,18 @@ function buildInspectorVariants(item, options) {
 		for (var j = 0; j < orderedHits.length; j++) {
 			var h = orderedHits[j];
 			var hasExchange = Boolean(h.exchange && h.exchange.request);
+			var variantExchange = hasExchange
+				? (h.httpVersion && !h.exchange.request.httpVersion
+					? Object.assign({}, h.exchange, { request: Object.assign({}, h.exchange.request, { httpVersion: h.httpVersion }) })
+					: h.exchange)
+				: buildFallbackExchange(item, { targetUrl: targetUrl, hit: h });
 			var variant = {
 				id: 'bypass-' + j,
 				label: h.label,
 				isBypass: true,
 				status: h.status,
 				verdict: h.verdict,
-				exchange: hasExchange ? h.exchange : buildFallbackExchange(item, { targetUrl: targetUrl, hit: h }),
+				exchange: variantExchange,
 				captured: hasExchange,
 			};
 			if (h.cacheHit) variant.cacheHit = h.cacheHit;

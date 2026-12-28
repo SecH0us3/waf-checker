@@ -40,7 +40,12 @@ const SEVERITY_RANK = { critical: 0, high: 1, medium: 2, low: 3 };
 function isCacheSeverityLowered(r, eff) {
 	if (!r || !r.severity) return false;
 	if (eff && eff.bypassed) return false;
-	if ((r.userAgentBypass && r.userAgentBypass.bypassed) || (r.ipHeaderBypass && r.ipHeaderBypass.bypassed) || (r.hostPortBypass && r.hostPortBypass.bypassed)) {
+	if (
+		(r.userAgentBypass && r.userAgentBypass.bypassed) ||
+		(r.ipHeaderBypass && r.ipHeaderBypass.bypassed) ||
+		(r.hostPortBypass && r.hostPortBypass.bypassed) ||
+		(r.httpVersionBypass && r.httpVersionBypass.bypassed)
+	) {
 		return false;
 	}
 	if (r.openRedirect) return false;
@@ -225,6 +230,11 @@ function renderSummary(results, falsePositiveMode = false) {
 			const percent = totalRequests ? (hostPortBypassCount / totalRequests) * 100 : 0;
 			html += `<div class='d-flex align-items-left mb-1'><div class='min-width-112'><label><input type='checkbox' id='hostPortBypassFilter' class='host-port-bypass-filter-checkbox checkbox-align' checked> <b title='Requests blocked normally that reached the origin when appending the explicit default port to Host (e.g. example.com:443)'>🔌 Host:port bypass</b></label></div><div class='status-bar status-bar-bypass' style='width:${percent.toFixed(2)}%;'>${hostPortBypassCount}</div></div>`;
 		}
+		const httpVersionBypassCount = results.filter((r) => r.httpVersionBypass && r.httpVersionBypass.bypassed).length;
+		if (httpVersionBypassCount > 0) {
+			const percent = totalRequests ? (httpVersionBypassCount / totalRequests) * 100 : 0;
+			html += `<div class='d-flex align-items-left mb-1'><div class='min-width-112'><label><input type='checkbox' id='httpVersionBypassFilter' class='http-version-bypass-filter-checkbox checkbox-align' checked> <b title='Requests blocked over HTTP/1.1 that reached the origin over an alternate HTTP protocol version (HTTP/2 or HTTP/1.0)'>⚡ HTTP version bypass</b></label></div><div class='status-bar status-bar-bypass' style='width:${percent.toFixed(2)}%;'>${httpVersionBypassCount}</div></div>`;
+		}
 	}
 	html += `</div>`;
 	return html;
@@ -369,6 +379,22 @@ function renderReport(results, falsePositiveMode = false) {
       </div>
     </div>`;
 		}
+
+		const httpVersionBypasses = results.filter((r) => r.httpVersionBypass && r.httpVersionBypass.bypassed);
+		if (httpVersionBypasses.length > 0) {
+			const versionSet = new Set();
+			httpVersionBypasses.forEach((r) => (r.httpVersionBypass.hits || []).forEach((h) => versionSet.add(h.version)));
+			const versions = Array.from(versionSet).slice(0, 5).map((n) => escapeHtml(n)).join(', ');
+			const moreVersions = versionSet.size > 5 ? `, +${versionSet.size - 5}` : '';
+			html += `<div class="alert alert-danger d-flex align-items-start gap-2 mb-3" role="alert">
+      <span style="font-size:1.4rem;line-height:1;">⚡</span>
+      <div>
+        <strong>HTTP Version Bypass Detected (${httpVersionBypasses.length})</strong>
+        <div class="small mt-1">${httpVersionBypasses.length} attack request(s) were blocked over HTTP/1.1, but reached the origin over alternate HTTP protocol version(s) (${versions}${moreVersions}). WAF rules are not enforced consistently across protocol versions.</div>
+        <div class="small mt-1"><b>Remediation:</b> ensure WAF inspection applies uniformly across <code>HTTP/1.0</code>, <code>HTTP/1.1</code>, and <code>HTTP/2</code> (or disable legacy <code>HTTP/1.0</code> if not required).</div>
+      </div>
+    </div>`;
+		}
 	}
 
 	// Open redirect: the target sent the client to evil.com (e.g. /%2fevil.com -> //evil.com).
@@ -496,6 +522,20 @@ function renderReport(results, falsePositiveMode = false) {
 			hostPortBadge = `<span class="badge bg-danger ms-2" title="${title}">🔌 Host:port bypass via ${shown}${extra}</span>`;
 			hostPortAttr = " data-host-port-bypass='1'";
 		}
+		let httpVersionBadge = '';
+		let httpVersionAttr = '';
+		if (r.httpVersionBypass && r.httpVersionBypass.bypassed) {
+			const hits = r.httpVersionBypass.hits || [];
+			const versions = hits.map((h) => h.version);
+			const shown = versions.slice(0, 2).map((n) => escapeHtml(n)).join(', ');
+			const extra = versions.length > 2 ? ` (+${versions.length - 2})` : '';
+			const originStatus = escapeHtml(String(hits.length ? hits[0].status : ''));
+			const title =
+				`Blocked over HTTP/1.1, but reached the origin (status ${originStatus}) ` +
+				`over alternate HTTP protocol version(s): ${escapeHtml(versions.join(', '))}.`;
+			httpVersionBadge = `<span class="badge bg-danger ms-2" title="${title}">⚡ ${shown}${extra} bypass</span>`;
+			httpVersionAttr = " data-http-version-bypass='1'";
+		}
 		let baselineBadge = '';
 		if (r.baselineNote === 'origin_blocked') {
 			baselineBadge = `<span class="badge bg-warning text-dark ms-2" title="Matches benign baseline 403/406 response — likely origin authentication/RBAC rather than WAF block">⚠️ Origin 403</span>`;
@@ -522,7 +562,7 @@ function renderReport(results, falsePositiveMode = false) {
 			const cacheTitle = `${eff.cacheHit.indicator}${agePart} — Served from CDN cache — request may not have reached the origin server${severityPart}`;
 			cacheBadge = `<span class="badge ms-2 cache-hit-badge" title="${escapeHtml(cacheTitle)}">📦 Cache HIT</span>`;
 		}
-		const hasBypassOrRedirect = Boolean(uaBadge || ipBadge || hostPortBadge || redirectBadge);
+		const hasBypassOrRedirect = Boolean(uaBadge || ipBadge || hostPortBadge || httpVersionBadge || redirectBadge);
 		const rowClass = hasBypassOrRedirect ? 'result-row-clickable ua-bypass-row' : 'result-row-clickable';
 		const safeEffStatus = escapeHtml(String(eff.status ?? ''));
 		const safeBaseStatus = escapeHtml(String(r.status ?? ''));
@@ -532,12 +572,12 @@ function renderReport(results, falsePositiveMode = false) {
 		const inspectAriaLabel = `Inspect ${r.category ?? ''} ${r.method ?? ''} status ${eff.bypassed ? `${r.status} bypassed to ${eff.status}` : eff.status ?? ''}`;
 		const inspectBtn = `<button type="button" class="btn btn-sm btn-outline-secondary py-0 px-1 ms-2 inspect-row-btn" data-inspect-index="${idx}" title="Inspect HTTP request, response and curl command" aria-label="${escapeHtml(inspectAriaLabel)}">🔍 Inspect</button>`;
 		html +=
-			`<tr data-result-index='${idx}' data-status='${safeEffStatus}' data-baseline-status='${safeBaseStatus}'${uaAttr}${ipAttr}${hostPortAttr} class='${rowClass}'>` +
+			`<tr data-result-index='${idx}' data-status='${safeEffStatus}' data-baseline-status='${safeBaseStatus}'${uaAttr}${ipAttr}${hostPortAttr}${httpVersionAttr} class='${rowClass}'>` +
 			`<td data-label='Category'>${escapeHtml(String(r.category ?? ''))}</td>` +
 			`<td class='text-center' data-label='Method'>${escapeHtml(String(r.method ?? ''))}</td>` +
 			`<td class='${status_class} text-center' data-label='Status' data-sort-value='${safeEffStatus}'>${statusCellHtml}</td>` +
 			`<td class='text-center' data-label='Response Time'>${escapeHtml(String(responseTime))}ms</td>` +
-			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${inspectBtn}${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${redirectBadge}${challengeBadge}${baselineBadge}${cacheBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
+			`<td data-label='Payload'><code class='${codeClass}'>${escapeHtml(r.payload)}</code>${inspectBtn}${patchBtn}${uaBadge}${ipBadge}${hostPortBadge}${httpVersionBadge}${redirectBadge}${challengeBadge}${baselineBadge}${cacheBadge}${falsePositiveMode ? '' : severityBadge(r.severity, r.severityScore)}</td>` +
 			`</tr>`;
 	}
 	html += `</tbody></table>`;
@@ -855,6 +895,8 @@ async function fetchResults() {
 	const spoofIpHeaders = spoofIpHeadersEl ? spoofIpHeadersEl.checked : true;
 	const testHostPortBypassEl = document.getElementById('testHostPortBypass');
 	const testHostPortBypass = testHostPortBypassEl ? testHostPortBypassEl.checked : false;
+	const testHttpVersionBypassEl = document.getElementById('testHttpVersionBypass');
+	const testHttpVersionBypass = testHttpVersionBypassEl ? testHttpVersionBypassEl.checked : false;
 	// Baseline Calibration (on by default). Captures benign baseline before scanning.
 	const calibrateBaselineEl = document.getElementById('calibrateBaseline');
 	const calibrateBaseline = calibrateBaselineEl ? calibrateBaselineEl.checked : true;
@@ -876,6 +918,7 @@ async function fetchResults() {
 	safeStorage.setItem('wafchecker_spoofUserAgent', spoofUserAgent ? '1' : '0');
 	safeStorage.setItem('wafchecker_spoofIpHeaders', spoofIpHeaders ? '1' : '0');
 	safeStorage.setItem('wafchecker_testHostPortBypass', testHostPortBypass ? '1' : '0');
+	safeStorage.setItem('wafchecker_testHttpVersionBypass', testHttpVersionBypass ? '1' : '0');
 	safeStorage.setItem('wafchecker_calibrateBaseline', calibrateBaseline ? '1' : '0');
 
 	// --- Get template and headers ---
@@ -961,9 +1004,10 @@ async function fetchResults() {
 				spoofUserAgent: spoofUserAgent ? '1' : '0',
 				spoofIpHeaders: spoofIpHeaders ? '1' : '0',
 				testHostPortBypass: testHostPortBypass ? '1' : '0',
+				testHttpVersionBypass: testHttpVersionBypass ? '1' : '0',
 				includeExchange: '1',
 				calibrateBaseline: calibrateBaseline ? '1' : '0',
-				concurrency: spoofUserAgent || spoofIpHeaders || testHostPortBypass ? '2' : '4',
+				concurrency: spoofUserAgent || spoofIpHeaders || testHostPortBypass || testHttpVersionBypass ? '2' : '4',
 				detectedWAF: detectedWAFType || '',
 				...(originIp ? { originIp } : {}),
 			});
@@ -1997,6 +2041,15 @@ function restoreStateFromLocalStorage() {
 		}
 	}
 
+	// HTTP version bypass test (defaults to off when never set)
+	const testHttpVersionBypass = safeStorage.getItem('wafchecker_testHttpVersionBypass');
+	if (testHttpVersionBypass !== null) {
+		const el = document.getElementById('testHttpVersionBypass');
+		if (el) {
+			el.checked = testHttpVersionBypass === '1';
+		}
+	}
+
 	// Baseline Calibration (defaults to on when never set)
 	const calibrateBaseline = safeStorage.getItem('wafchecker_calibrateBaseline');
 	if (calibrateBaseline !== null) {
@@ -2519,8 +2572,14 @@ function initApp() {
 				}
 				filterResultsTableByStatus();
 			}
-			// UA-bypass, IP-bypass, or Host:port-bypass filter toggle
-			if (target && (target.classList.contains('ua-bypass-filter-checkbox') || target.classList.contains('ip-bypass-filter-checkbox') || target.classList.contains('host-port-bypass-filter-checkbox'))) {
+			// UA-bypass, IP-bypass, Host:port-bypass, or HTTP-version-bypass filter toggle
+			if (
+				target &&
+				(target.classList.contains('ua-bypass-filter-checkbox') ||
+					target.classList.contains('ip-bypass-filter-checkbox') ||
+					target.classList.contains('host-port-bypass-filter-checkbox') ||
+					target.classList.contains('http-version-bypass-filter-checkbox'))
+			) {
 				filterResultsTableByStatus();
 			}
 		});
@@ -2573,12 +2632,14 @@ function filterResultsTableByStatus() {
 	const uaFilter = document.getElementById('uaBypassFilter');
 	const ipFilter = document.getElementById('ipBypassFilter');
 	const hostPortFilter = document.getElementById('hostPortBypassFilter');
+	const httpVersionFilter = document.getElementById('httpVersionBypassFilter');
 	const filterState = {
 		checkedStatuses,
-		hasBypassFilterUI: Boolean(uaFilter || ipFilter || hostPortFilter),
+		hasBypassFilterUI: Boolean(uaFilter || ipFilter || hostPortFilter || httpVersionFilter),
 		uaFilterOn: Boolean(uaFilter && uaFilter.checked),
 		ipFilterOn: Boolean(ipFilter && ipFilter.checked),
 		hostPortFilterOn: Boolean(hostPortFilter && hostPortFilter.checked),
+		httpVersionFilterOn: Boolean(httpVersionFilter && httpVersionFilter.checked),
 	};
 	const searchEl = document.getElementById('resultsSearch');
 	const term = (searchEl?.value || '').trim().toLowerCase();
@@ -2592,6 +2653,7 @@ function filterResultsTableByStatus() {
 				isUaBypass: row.getAttribute('data-ua-bypass') === '1',
 				isIpBypass: row.getAttribute('data-ip-bypass') === '1',
 				isHostPortBypass: row.getAttribute('data-host-port-bypass') === '1',
+				isHttpVersionBypass: row.getAttribute('data-http-version-bypass') === '1',
 			},
 			filterState,
 		);
@@ -4141,6 +4203,14 @@ function openRequestInspector(item, options) {
 
 		urlValueEl.textContent = String((v.exchange && v.exchange.request && v.exchange.request.url) || '');
 
+		const explicitHttpVersion = v.exchange && v.exchange.request && v.exchange.request.httpVersion;
+		const isForcedVersion = explicitHttpVersion === 'HTTP/2' || explicitHttpVersion === 'HTTP/1.0';
+		if (forceHttp11Checkbox) {
+			forceHttp11Checkbox.disabled = isForcedVersion;
+			forceHttp11Checkbox.title = isForcedVersion
+				? `Pinned to ${explicitHttpVersion} for this bypass variant`
+				: '';
+		}
 		currentCurlText = buildCurlCommand(v.exchange, { followRedirect, forceHttp11 });
 		if (curlPre) curlPre.textContent = currentCurlText;
 		if (redactedNote) {

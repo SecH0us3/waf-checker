@@ -1,4 +1,4 @@
-import type { AuditResultItem, CacheHitInfo, HttpExchangeSnapshot, HttpRequestSnapshot, HttpResponseSnapshot } from '../reports/types';
+import type { AuditResultItem, CacheHitInfo, HttpExchangeSnapshot, HttpProtocolVersion, HttpRequestSnapshot, HttpResponseSnapshot } from '../reports/types';
 import {
 	redactHeaders,
 	redactUrl,
@@ -10,12 +10,13 @@ import {
 import { detectCacheHit } from './cache';
 
 export interface NormalizedBypassHit {
-	kind: 'ua' | 'ip' | 'host-port';
+	kind: 'ua' | 'ip' | 'host-port' | 'http-version';
 	label: string;
 	status: number | string;
 	verdict?: string;
 	headerName: string;
 	headerValue: string;
+	httpVersion?: HttpProtocolVersion;
 	exchange?: HttpExchangeSnapshot;
 	cacheHit?: CacheHitInfo;
 	raw: any;
@@ -35,6 +36,7 @@ export interface InspectorRowMeta {
 	isUaBypass: boolean;
 	isIpBypass: boolean;
 	isHostPortBypass: boolean;
+	isHttpVersionBypass?: boolean;
 }
 
 export interface InspectorFilterState {
@@ -43,6 +45,7 @@ export interface InspectorFilterState {
 	uaFilterOn: boolean;
 	ipFilterOn: boolean;
 	hostPortFilterOn: boolean;
+	httpVersionFilterOn?: boolean;
 }
 
 export interface InspectorVariant {
@@ -162,10 +165,18 @@ export function buildCurlCommand(
 	const method = String(req.method || 'GET').trim() || 'GET';
 	const isHead = method === 'HEAD';
 	const forceHttp11 = options?.forceHttp11 !== false;
-	const parts: string[] = forceHttp11
+	const httpVersionFlag =
+		req.httpVersion === 'HTTP/2'
+			? '--http2'
+			: req.httpVersion === 'HTTP/1.0'
+				? '--http1.0'
+				: forceHttp11
+					? '--http1.1'
+					: null;
+	const parts: string[] = httpVersionFlag
 		? isHead
-			? ['curl', '--http1.1', '-I', '-g']
-			: ['curl', '--http1.1', '-i', '-g']
+			? ['curl', httpVersionFlag, '-I', '-g']
+			: ['curl', httpVersionFlag, '-i', '-g']
 		: isHead
 			? ['curl', '-I', '-g']
 			: ['curl', '-i', '-g'];
@@ -233,7 +244,8 @@ export function formatRawHttpRequest(request: HttpRequestSnapshot): string {
 		derivedHost = new URL(rawUrl).host;
 	} catch {}
 	const pathAndQuery = rawUrl ? extractPathAndQuery(rawUrl) || '/' : '/';
-	const lines: string[] = [`${method} ${pathAndQuery} HTTP/1.1`];
+	const httpVersion = request.httpVersion || 'HTTP/1.1';
+	const lines: string[] = [`${method} ${pathAndQuery} ${httpVersion}`];
 
 	const headers = request.headers || {};
 	const hasHost = Object.keys(headers).some((k) => k.toLowerCase() === 'host');
@@ -353,6 +365,23 @@ export function getBypassHits(r: AuditResultItem): NormalizedBypassHit[] {
 			});
 		}
 	}
+	if (r.httpVersionBypass && r.httpVersionBypass.bypassed) {
+		for (const h of r.httpVersionBypass.hits || []) {
+			const cacheHit = h.cacheHit || detectCacheHit(h.exchange?.response?.headers);
+			hits.push({
+				kind: 'http-version',
+				label: 'HTTP version bypass: ' + (h.version || ''),
+				status: h.status,
+				verdict: h.verdict,
+				headerName: '',
+				headerValue: '',
+				httpVersion: h.version,
+				exchange: h.exchange,
+				...(cacheHit ? { cacheHit } : {}),
+				raw: h,
+			});
+		}
+	}
 	return hits;
 }
 
@@ -420,14 +449,15 @@ export function shouldShowResultRow(rowMeta: InspectorRowMeta, filterState: Insp
 		? filterState.checkedStatuses
 		: new Set(Array.from(filterState.checkedStatuses || [], (s) => String(s)));
 	const statusVisible = checkedSet.has(String(rowMeta.status));
-	const isAnyBypass = rowMeta.isUaBypass || rowMeta.isIpBypass || rowMeta.isHostPortBypass;
+	const isAnyBypass = rowMeta.isUaBypass || rowMeta.isIpBypass || rowMeta.isHostPortBypass || Boolean(rowMeta.isHttpVersionBypass);
 	if (!isAnyBypass || !filterState.hasBypassFilterUI) {
 		return statusVisible;
 	}
 	return (
 		(rowMeta.isUaBypass && Boolean(filterState.uaFilterOn)) ||
 		(rowMeta.isIpBypass && Boolean(filterState.ipFilterOn)) ||
-		(rowMeta.isHostPortBypass && Boolean(filterState.hostPortFilterOn))
+		(rowMeta.isHostPortBypass && Boolean(filterState.hostPortFilterOn)) ||
+		(Boolean(rowMeta.isHttpVersionBypass) && Boolean(filterState.httpVersionFilterOn))
 	);
 }
 
@@ -476,6 +506,19 @@ export function stripExchangeFromResult<T extends AuditResultItem>(r: T): T {
 						return hc;
 					})
 				: copy.hostPortBypass.hits,
+		};
+	}
+	if (copy.httpVersionBypass && typeof copy.httpVersionBypass === 'object') {
+		copy.httpVersionBypass = {
+			...copy.httpVersionBypass,
+			hits: Array.isArray(copy.httpVersionBypass.hits)
+				? copy.httpVersionBypass.hits.map((h: any) => {
+						if (!h || typeof h !== 'object') return h;
+						const hc = { ...h };
+						delete hc.exchange;
+						return hc;
+					})
+				: copy.httpVersionBypass.hits,
 		};
 	}
 	return copy;
@@ -552,6 +595,7 @@ export function buildFallbackExchange(
 	const request: HttpRequestSnapshot = {
 		method,
 		url: redactUrl(reqUrl, redactOptions),
+		...(options?.hit?.httpVersion ? { httpVersion: options.hit.httpVersion } : {}),
 		headers: redactHeaders(headers),
 		...(sanitizedBody !== undefined && sanitizedBody !== '' ? { body: sanitizedBody } : {}),
 	};
@@ -581,13 +625,18 @@ export function buildInspectorVariants(
 		for (let i = 0; i < orderedHits.length; i++) {
 			const h = orderedHits[i];
 			const hasExchange = Boolean(h.exchange && h.exchange.request);
+			const exchange = hasExchange
+				? h.httpVersion && !h.exchange!.request.httpVersion
+					? { ...h.exchange!, request: { ...h.exchange!.request, httpVersion: h.httpVersion } }
+					: h.exchange!
+				: buildFallbackExchange(item, { targetUrl, hit: h });
 			variants.push({
 				id: `bypass-${i}`,
 				label: h.label,
 				isBypass: true,
 				status: h.status,
 				verdict: h.verdict,
-				exchange: hasExchange ? h.exchange! : buildFallbackExchange(item, { targetUrl, hit: h }),
+				exchange,
 				captured: hasExchange,
 				...(h.cacheHit ? { cacheHit: h.cacheHit } : {}),
 			});

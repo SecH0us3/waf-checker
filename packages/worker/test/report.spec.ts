@@ -159,6 +159,7 @@ describe('POST /api/report/sarif', () => {
 			['result item with object status', { results: [{ ...bypass, status: {} }] }],
 			['bypass info without hits', { results: [{ ...bypass, ipHeaderBypass: { bypassed: true } }] }],
 			['hostPortBypass without hits', { results: [{ ...bypass, hostPortBypass: { bypassed: true } }] }],
+			['httpVersionBypass without hits', { results: [{ ...bypass, httpVersionBypass: { bypassed: true } }] }],
 			['targetUrl not a string', { targetUrl: 42, results: [bypass] }],
 			['reverseEngineering not an object', { results: [bypass], reverseEngineering: 'x' }],
 			['unparseable startTimeUtc', { results: [bypass], startTimeUtc: 'yesterday-ish' }],

@@ -430,6 +430,10 @@
 							<label class="form-check-label" for="testHostPortBypass" title="Replays blocked (403/406) requests with an explicit default port (Host: example.com:443 / :80) to detect strict Host-header WAF rules. Note: Cloudflare Workers fetch() normalizes default ports on the edge — use the CLI for accurate wire-level Host:port testing.">Host:port bypass test (CLI-only effect)</label>
 						</div>
 						<div class="form-check">
+							<input class="form-check-input" type="checkbox" id="testHttpVersionBypass" />
+							<label class="form-check-label" for="testHttpVersionBypass" title="Replays blocked (403/406) requests over HTTP/2 (HTTPS) and HTTP/1.0 (HTTP/HTTPS) to detect protocol-version WAF rule gaps. Note: Cloudflare Workers fetch() cannot select HTTP protocol versions — use the CLI for real wire-level HTTP version testing.">HTTP version bypass test (CLI-only effect)</label>
+						</div>
+						<div class="form-check">
 							<input class="form-check-input" type="checkbox" id="calibrateBaseline" checked />
 							<label class="form-check-label" for="calibrateBaseline" title="Captures a benign baseline request to distinguish origin 403s from real WAF blocks and detect custom soft-block pages">Baseline Calibration</label>
 						</div>

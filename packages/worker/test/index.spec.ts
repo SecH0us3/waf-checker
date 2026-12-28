@@ -219,6 +219,18 @@ describe('WAF Checker API', () => {
 				},
 			},
 			{
+				category: 'SQL Injection',
+				method: 'GET',
+				payload: "' OR 1=1--",
+				status: 403,
+				responseTime: 35,
+				httpVersionBypass: {
+					bypassed: true,
+					tested: 2,
+					hits: [{ version: 'HTTP/2', status: 200, verdict: 'passed' }],
+				},
+			},
+			{
 				category: 'Command Injection',
 				method: 'GET',
 				payload: ';id',
@@ -237,6 +249,8 @@ describe('WAF Checker API', () => {
 		expect(html).toContain('IP bypass via X-Real-IP: 10.0.0.1');
 		expect(html).toContain('Host:Port Rule Bypass Detected');
 		expect(html).toContain('Host:port bypass via example.com:443');
+		expect(html).toContain('HTTP Version Bypass Detected');
+		expect(html).toContain('⚡ HTTP/2 bypass');
 		expect(html).toContain('Origin Baseline Returns 403/406');
 		expect(html).toContain('Origin 403');
 		expect(html).not.toContain('<img src=x onerror=alert(1)>');
