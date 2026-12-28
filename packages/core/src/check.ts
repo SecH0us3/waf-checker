@@ -1587,12 +1587,11 @@ export async function handleApiCheckWithEnvelope(
 	if (effectiveCategories && useAdvancedPayloads) {
 		const expanded = new Set(effectiveCategories);
 		for (const cat of effectiveCategories) {
+			if (!Object.prototype.hasOwnProperty.call(ADVANCED_CATEGORY_MAP, cat)) continue;
 			const mapped = ADVANCED_CATEGORY_MAP[cat];
-			if (mapped) {
-				for (const advCat of mapped) {
-					if (advCat in payloadSource) {
-						expanded.add(advCat);
-					}
+			for (const advCat of mapped) {
+				if (Object.prototype.hasOwnProperty.call(payloadSource, advCat)) {
+					expanded.add(advCat);
 				}
 			}
 		}
@@ -1869,7 +1868,7 @@ export async function handleApiCheckWithEnvelope(
 									finalPayload = polluted;
 								}
 								taskSendOptions = { ...sendOptions, rawPayload: true };
-							} else if (httpManipulation?.enableInspectionLimitPadding && !usesTemplateOrPlaceholder) {
+							} else if (httpManipulation?.enableInspectionLimitPadding) {
 								const paddingSize = httpManipulation.paddingSize || '16kb';
 								finalPayload = HTTPManipulator.generateQueryPadding('test', currentPayload, paddingSize);
 							}

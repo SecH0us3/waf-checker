@@ -117,7 +117,7 @@ var SETTING_HELP_DOCS = {
 			"GET /?param='%20OR%20'1'%3D'1&param='%20OR%20'1'%3D'1",
 			"POST body: param='%20OR%20'1'%3D'1&param='%20OR%20'1'%3D'1",
 		],
-		note: 'When the URL contains {PAYLOAD} or a POST/PUT JSON payloadTemplate is set, safe placeholder substitution is preserved without rawPayload. SSRF validation still runs on the final constructed URL. For standalone HTTP verb tampering (PATCH, TRACE) and method-override header tests (X-HTTP-Method-Override), use the HTTP Tests button (/api/http-manipulation).',
+		note: 'When the URL contains {PAYLOAD} or a POST/PUT JSON payloadTemplate is set, safe placeholder substitution is preserved without rawPayload. In the Web UI, Request Body Template is pre-filled with {"test":"{PAYLOAD}"}, so clear it to send HPP (param=...&param=...) in a POST/PUT body. SSRF validation still runs on the final constructed URL. For standalone HTTP verb tampering (PATCH, TRACE) and method-override header tests (X-HTTP-Method-Override), use the HTTP Tests button (/api/http-manipulation).',
 	},
 	enablePadding: {
 		title: 'Buffer Padding Evasion',
@@ -129,7 +129,7 @@ var SETTING_HELP_DOCS = {
 			'junk=xxxx...(16,384 bytes)&test=%27%20OR%20%271%27%3D%271',
 			'junk=xxxx...(131,072 bytes)&test=%3Cscript%3Ealert(1)%3C%2Fscript%3E',
 		],
-		note: 'Applies to ParamCheck payloads only. When combined with HTTP Manipulation (and no {PAYLOAD} or JSON template is active), sends junk=xxx...&param=<encoded>&param=<encoded>. Large sizes (64 KB / 128 KB) increase bandwidth and may return 414 URI Too Long on GET; combine with POST to probe body inspection limits.',
+		note: 'Applies to ParamCheck payloads only. When combined with HTTP Manipulation (and no {PAYLOAD} or JSON template is active), sends junk=xxx...&param=<encoded>&param=<encoded>; if {PAYLOAD} or a body template is active alongside HTTP Manipulation, sends padding without HPP. Large sizes (64 KB / 128 KB) increase bandwidth and may return 414 URI Too Long on GET; combine with POST to probe body inspection limits.',
 	},
 	spoofUserAgent: {
 		title: 'Legit User-Agent bypass test',

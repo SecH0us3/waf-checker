@@ -159,6 +159,64 @@ describe('HTTP Manipulation (HPP) wire behavior', () => {
 		expect(parsed.searchParams.has('test')).toBe(false);
 	});
 
+	it('preserves Buffer Padding Evasion without HPP on POST with payloadTemplate and URL with {PAYLOAD}', async () => {
+		const captured: Array<{ url: string; body?: string }> = [];
+		const mockFetch: typeof fetch = async (input, init) => {
+			captured.push({
+				url: String(input),
+				body: typeof init?.body === 'string' ? init.body : undefined,
+			});
+			return new Response('ok', { status: 200 });
+		};
+
+		await handleApiCheckWithEnvelope(
+			'https://example.com/item/{PAYLOAD}',
+			0,
+			['GET'],
+			['SQL Injection'],
+			undefined,
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+			undefined,
+			{ enableInspectionLimitPadding: true, paddingSize: '8kb' },
+			{ fetch: mockFetch, quiet: true, pageSize: 1 },
+		);
+		expect(captured[0].url).toContain('junk%3D');
+		expect(decodeURIComponent(captured[0].url)).toContain('junk=');
+		expect(captured[0].url.length).toBeGreaterThan(8192);
+
+		captured.length = 0;
+		await handleApiCheckWithEnvelope(
+			'https://example.com/api/login',
+			0,
+			['POST'],
+			['SQL Injection'],
+			'{"username":"{PAYLOAD}","role":"user"}',
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+			undefined,
+			{ enableInspectionLimitPadding: true, paddingSize: '8kb' },
+			{ fetch: mockFetch, quiet: true, pageSize: 1 },
+		);
+		expect(captured[0].body).toBeDefined();
+		const parsedBody = JSON.parse(captured[0].body!);
+		expect(parsedBody.username).toContain('junk=');
+		expect(parsedBody.username.length).toBeGreaterThan(8192);
+		expect(parsedBody.role).toBe('user');
+	});
+
 	it('preserves raw HPP parameters on bypass probes (UA, IP header, Host:port)', async () => {
 		const captured: Array<{ url: string; ua: string | null; xff: string | null }> = [];
 		const mockFetch: typeof fetch = async (input, init) => {
@@ -387,5 +445,48 @@ describe('WAF Bypass Payloads (useAdvancedPayloads) category expansion', () => {
 		expect(retest.results).toHaveLength(1);
 		expect(retest.results[0].category).toBe('Cloudflare Evasion');
 		expect(retest.results[0].payload).toBe(cfFinding!.payload);
+	});
+
+	it('ignores Object.prototype keys in categories when useAdvancedPayloads is enabled', async () => {
+		const mockFetch: typeof fetch = async () => new Response('ok', { status: 200 });
+
+		const off = await handleApiCheckWithEnvelope(
+			'https://example.com/',
+			0,
+			['GET'],
+			['SQL Injection'],
+			undefined,
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			false,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch, quiet: true, pageSize: 200 },
+		);
+		const on = await handleApiCheckWithEnvelope(
+			'https://example.com/',
+			0,
+			['GET'],
+			['SQL Injection', 'constructor', 'toString'],
+			undefined,
+			false,
+			undefined,
+			false,
+			false,
+			false,
+			true,
+			false,
+			false,
+			undefined,
+			undefined,
+			{ fetch: mockFetch, quiet: true, pageSize: 200 },
+		);
+
+		expect(on.total).toBe(off.total + ADVANCED_PAYLOADS['SQL Injection - Advanced Bypass'].payloads.length);
 	});
 });
